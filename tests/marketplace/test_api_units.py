@@ -266,6 +266,29 @@ async def test_heartbeat_without_vm_reconciles_stuck_instances(app):
         assert s.get(Node, rec.node_id).needs_readiness is True
 
 
+def test_a_retired_node_is_not_listed_and_has_no_public_page(app):
+    """A retired node has left the network: no listing (not even with include_offline), no instance type from it, no public
+    verification page, never allocated. Its records stay in the database."""
+    from racksdock_platform.marketplace.services.allocation import pick_node
+
+    c = TestClient(app)
+    vkey = SigningKey.generate()
+    vk = enroll_validator(c, vkey)
+    rec, r = register_node(c, app.state.chain, SigningKey.generate(), [f"sha256:{i:064x}" for i in range(8)])
+    assert r.status_code == 201 and qualify(c, vkey, vk, rec).status_code == 201
+    with app.state.db.session() as s:
+        s.get(Node, rec.node_id).host_connected = True
+    assert [n["node_id"] for n in c.get("/v1/nodes").json()["nodes"]] == [rec.node_id]
+    assert c.get(f"/v1/nodes/{rec.node_id}/verification").status_code == 200
+    with app.state.db.session() as s:
+        s.get(Node, rec.node_id).status = "retired"
+    assert c.get("/v1/nodes").json()["nodes"] == [] and c.get("/v1/nodes?include_offline=true").json()["nodes"] == []
+    assert c.get("/v1/instances/types").json()["instance_types"][0]["availability"] == []
+    assert c.get(f"/v1/nodes/{rec.node_id}/verification").status_code == 404
+    with app.state.db.session() as s:
+        assert pick_node(s, None, "ubuntu24.04", "i1") is None and s.get(Node, rec.node_id) is not None
+
+
 def test_listing_shows_one_b300_type_with_each_nodes_deployment_tier(app):
     """Every node registers with the b300x8 profile; the listing shows one instance type, each node carries its deployment
     tier, and 'auto' allocation can be narrowed by type and tier. Other profiles and wrong GPU counts are refused."""

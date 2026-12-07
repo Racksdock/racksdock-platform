@@ -168,6 +168,8 @@ def offline_unrented(session, n: Node) -> bool:
 def availability(session, catalog: Catalog, console_url: str, include_unqualified: bool = False, include_offline: bool = False) -> list[NodeAvailability]:
     out = []
     for n in session.scalars(select(Node)).all():
+        if n.status == "retired":
+            continue  # a retired node has left the network: never listed
         if n.status not in ("qualified",) and not include_unqualified:
             continue
         if not include_offline and offline_unrented(session, n):

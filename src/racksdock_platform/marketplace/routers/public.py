@@ -98,7 +98,8 @@ def instance_types(request: Request, _db=Depends(db), cat=Depends(catalog), st=D
 
 @router.get("/v1/nodes")
 def nodes(include_offline: bool = False, _db=Depends(db), cat=Depends(catalog), st=Depends(settings)):
-    """Every node with its status. Offline nodes nobody rents are left out unless include_offline=true (operators, miners)."""
+    """Every node with its status, except retired ones. Offline nodes nobody rents are left out unless include_offline=true
+    (operators, miners)."""
     with _db.session() as s:
         return {"nodes": [a.model_dump(exclude={"hourly_price_cents"}) for a in availability(s, cat, st.ui_url or st.base_url, include_unqualified=True, include_offline=include_offline)]}
 
@@ -119,7 +120,7 @@ def sitemap(_db=Depends(db), cat=Depends(catalog), st=Depends(settings)):
 def node_verification(node_id: str, _db=Depends(db)):
     with _db.session() as s:
         node = s.get(Node, node_id)
-        if node is None:
+        if node is None or node.status == "retired":
             raise HTTPException(404, "node not found")
         quals = s.scalars(select(EvidenceRecord).where(EvidenceRecord.node_id == node_id, EvidenceRecord.kind == "qualification").order_by(EvidenceRecord.id.desc()).limit(20)).all()
         canaries = s.scalars(select(EvidenceRecord).where(EvidenceRecord.node_id == node_id, EvidenceRecord.kind == "canary").order_by(EvidenceRecord.id.desc()).limit(200)).all()
