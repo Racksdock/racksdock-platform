@@ -70,3 +70,8 @@ RACKSDOCK_GOOGLE_CLIENT_ID=... RACKSDOCK_GOOGLE_CLIENT_SECRET=...   # Continue w
 
 Nothing but the API is served here: `/` and the console's paths are 404.
 Serve the API over https before pointing a console at it directly: browsers block http calls from an https page.
+
+## Licence
+
+Source-available, all rights reserved: see [LICENSE](LICENSE). The `racksdock` command-line client may be installed and run to use the
+service; nothing else here may be reused without written permission. The subnet and node software is MIT (racksdock-subnet, racksdock-node).
