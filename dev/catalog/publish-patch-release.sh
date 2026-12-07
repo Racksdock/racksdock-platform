@@ -1,7 +1,7 @@
 #!/bin/bash
 # Publish a PATCH release ON THE PLATFORM SERVER: a new release that rebuilds only some templates and keeps every other image
 # of the previous release byte for byte (hard links in the store, same `version`), so hosts download only what changed.
-#   bash publish-patch-release.sh v2026.10.2 miner-test-a100 /var/lib/racksdock/release/v2026.10.2 verify
+#   bash publish-patch-release.sh v2026.10.2 <build-host> /var/lib/racksdock/release/v2026.10.2 verify
 # The build host staged `manifest.json` + archives for the rebuilt templates (container-image/build.sh + `racksdock-images
 # manifest build ... --containers --archive`). For a rebuilt template whose VM image was NOT rebuilt, the previous qcow2 is
 # carried over under the NEW version (entry.file keeps the old file name, so hosts that have it do not download it again).

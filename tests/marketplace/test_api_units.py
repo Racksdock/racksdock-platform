@@ -235,7 +235,7 @@ def test_cors_for_a_console_on_another_origin(tmp_path, ca):
 async def test_heartbeat_without_vm_reconciles_stuck_instances(app):
     """A host-agent restarted mid-flight destroys leftover VMs and reports vm_state none. The platform must then close an instance
     stuck in `deleting` (releasing the node's lease) and fail a launch that never produced a VM, instead of leaving the node
-    unrentable (seen after the 8x4090 test run exited during a teardown)."""
+    unrentable (seen after a host-agent exited during a teardown)."""
     import datetime as dt
 
     from racksdock_subnet.core.schemas import HostEvent, HostHeartbeat
@@ -266,9 +266,9 @@ async def test_heartbeat_without_vm_reconciles_stuck_instances(app):
         assert s.get(Node, rec.node_id).needs_readiness is True
 
 
-def test_one_platform_serves_several_hardware_profiles(app):
-    """Nodes of different profiles (8xB300 default, 1xA100 lab, 8x4090 lab) register with one platform; the listing shows one
-    instance type per profile, each node carries its deployment tier, and 'auto' allocation can be narrowed by type and tier."""
+def test_listing_shows_one_b300_type_with_each_nodes_deployment_tier(app):
+    """Every node registers with the b300x8 profile; the listing shows one instance type, each node carries its deployment
+    tier, and 'auto' allocation can be narrowed by type and tier. Other profiles and wrong GPU counts are refused."""
     from racksdock_subnet.core.identity import node_id_from_gpu_ids
     from racksdock_subnet.core.schemas import ClaimedSpec, RegistrationRecord
 
@@ -278,7 +278,7 @@ def test_one_platform_serves_several_hardware_profiles(app):
     vkey = SigningKey.generate()
     vk = enroll_validator(c, vkey)
 
-    def reg(prefix, count, profile, deployment, hotkey):
+    def post(prefix, count, profile, deployment, hotkey):
         ids = [f"sha256:{prefix}{i:063x}" for i in range(count)]
         host = SigningKey.generate()
         rec = RegistrationRecord(node_id=node_id_from_gpu_ids(ids, expected=count), gpu_ids=ids, profile=profile, deployment=deployment, miner_hotkey=hotkey,
@@ -286,38 +286,37 @@ def test_one_platform_serves_several_hardware_profiles(app):
         env = SignedEnvelope.create("registration", rec.model_dump(by_alias=True), host)
         app.state.chain.register(hotkey)
         app.state.chain.commit(hotkey, hash_obj(rec.model_dump(by_alias=True)))
-        r = c.post("/v1/miners/register", json={"envelope": env.model_dump()})
+        return rec, c.post("/v1/miners/register", json={"envelope": env.model_dump()})
+
+    def reg(prefix, deployment, hotkey):
+        rec, r = post(prefix, 8, "b300x8", deployment, hotkey)
         assert r.status_code == 201, r.text
         return rec
 
-    b300 = reg("a", 8, "b300x8", "vm", "5Fb300")
-    a100 = reg("b", 1, "a100-dev", "static", "5Fa100")
-    r4090 = reg("c", 8, "rtx4090x8-dev", "container", "5F4090")
-    # wrong gpu count for the declared profile is refused
-    ids = [f"sha256:d{i:063x}" for i in range(2)]
-    host = SigningKey.generate()
-    bad = RegistrationRecord(node_id=node_id_from_gpu_ids(ids, expected=2), gpu_ids=ids, profile="a100-dev", miner_hotkey="5Fbad", miner_service_key=host.public.hex,
-                             claimed_spec=ClaimedSpec(vcpus=8, memory_gb=64, nvme_tb=1, network_gbps=10, region="lab"), host_image_version="h")
-    app.state.chain.register("5Fbad")
-    app.state.chain.commit("5Fbad", hash_obj(bad.model_dump(by_alias=True)))
-    assert c.post("/v1/miners/register", json={"envelope": SignedEnvelope.create("registration", bad.model_dump(by_alias=True), host).model_dump()}).status_code == 400
-    for rec in (b300, a100, r4090):
-        assert qualify(c, vkey, vk, rec).status_code == 201, rec.profile
+    vm = reg("a", "vm", "5Fvm")
+    ct = reg("b", "container", "5Fct")
+    assert post("c", 2, "b300x8", "vm", "5Fbad")[1].status_code == 400  # wrong gpu count for the profile
+    r = post("d", 8, "no-such-profile", "vm", "5Fold")[1]
+    assert r.status_code == 400 and "unknown profile" in r.text
+    for rec in (vm, ct):
+        assert qualify(c, vkey, vk, rec).status_code == 201, rec.deployment
     with app.state.db.session() as s:
-        for rec in (b300, a100, r4090):
+        for rec in (vm, ct):
             s.get(Node, rec.node_id).host_connected = True
-    types = {t["profile"]: t for t in c.get("/v1/instances/types").json()["instance_types"]}
-    assert set(types) == {"b300x8", "a100-dev", "rtx4090x8-dev"}
-    assert types["b300x8"]["num_gpus"] == 8 and types["a100-dev"]["num_gpus"] == 1 and types["a100-dev"]["deployments"] == ["static"]
-    assert types["rtx4090x8-dev"]["availability"][0]["deployment"] == "container" and "container" in types["rtx4090x8-dev"]["availability"][0]["badges"]
-    assert "vm_isolated" in types["b300x8"]["availability"][0]["badges"]
-    ver = c.get(f"/v1/nodes/{a100.node_id}/verification").json()
-    assert ver["profile"] == "a100-dev" and ver["instance_type"] == "A100x1-DEV" and ver["deployment"] == "static"
+    types = c.get("/v1/instances/types").json()["instance_types"]
+    assert [t["profile"] for t in types] == ["b300x8"]
+    b300 = types[0]
+    assert b300["shade_instance_type"] == "B300x8" and b300["gpu_type"] == "B300" and b300["num_gpus"] == 8 and b300["interconnect"] == "nvlink"
+    assert b300["deployments"] == ["container", "vm"]
+    badges = {a["deployment"]: a["badges"] for a in b300["availability"]}
+    assert set(badges) == {"vm", "container"} and "container" in badges["container"] and "vm_isolated" in badges["vm"]
+    ver = c.get(f"/v1/nodes/{ct.node_id}/verification").json()
+    assert ver["profile"] == "b300x8" and ver["instance_type"] == "B300x8" and ver["deployment"] == "container"
     with app.state.db.session() as s:
-        assert pick_node(s, None, "ubuntu24.04", "i1", instance_type="A100x1-DEV").node_id == a100.node_id
-        assert pick_node(s, None, "ubuntu24.04", "i2", instance_type="rtx4090x8-dev").node_id == r4090.node_id
-        assert pick_node(s, None, "ubuntu24.04", "i3", deployment="vm").node_id == b300.node_id
-        assert pick_node(s, None, "ubuntu24.04", "i4", instance_type="B300x8", deployment="container") is None
+        assert pick_node(s, None, "ubuntu24.04", "i1", instance_type="B300x8", deployment="container").node_id == ct.node_id
+        assert pick_node(s, None, "ubuntu24.04", "i2", instance_type="b300x8", deployment="vm").node_id == vm.node_id
+        assert pick_node(s, None, "ubuntu24.04", "i3", deployment="vm").node_id == vm.node_id
+        assert pick_node(s, None, "ubuntu24.04", "i4", instance_type="no-such-type") is None
 
 
 def test_dual_node_offers_both_modes_and_the_launch_carries_the_choice(app):

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Publish a staged release ON THE PLATFORM SERVER: pull the files from the build host, sign the manifest with the platform's
 # catalog key, verify, and point /catalog/current at it. Hosts then fetch it (racksdock-images fetch / host-agent auto-sync).
-#   bash publish-release.sh v2026.10.2 miner-test-8x4090 /var/lib/racksdock/release/v2026.10.2
+#   bash publish-release.sh v2026.10.2 <build-host> /var/lib/racksdock/release/v2026.10.2
 #   STORE=/var/lib/racksdock/catalog CATALOG_KEY=/etc/racksdock/catalog.key SSH_CONFIG=/workspace/nodes.config
 set -euo pipefail
 trap 'echo "publish-release.sh: FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR

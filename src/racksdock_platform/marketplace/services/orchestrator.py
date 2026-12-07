@@ -56,7 +56,7 @@ class Orchestrator:
         self.geo = Geo(settings.geoip_db, settings.geoip_http)
 
     def verifier_for_profile(self, profile_name: str | None) -> object:
-        """Evidence verifier expecting that profile's GPU count (one platform serves several hardware profiles)."""
+        """Evidence verifier expecting that profile's GPU count."""
         n = profile_get(profile_name).gpu_count
         if n == current_profile().gpu_count:
             return self.verifier

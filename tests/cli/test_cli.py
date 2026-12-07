@@ -166,7 +166,7 @@ def test_cli_full_user_flow(stack, tmp_path):
 
 
 def test_auth_login_uses_the_api_url_given_on_the_command_line(tmp_path, monkeypatch):
-    """`auth login --api-url` must connect to that URL, not to the one left in an older config file (seen on the 8x4090 box)."""
+    """`auth login --api-url` must connect to that URL, not to the one left in an older config file."""
     import json
 
     import httpx

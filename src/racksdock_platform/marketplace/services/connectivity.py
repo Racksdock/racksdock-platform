@@ -89,7 +89,7 @@ def recover_or_lose(s, node: Node, instance_id: str | None, vm_state: str | None
 def sweep(s, settings, now: dt.datetime | None = None, connected: set[str] | None = None) -> list[str]:
     """Periodic: a dropped socket older than host_offline_after_s becomes an outage; so do stale heartbeats, but only when the
     host's socket is gone too (`connected` = node ids with a live session). A host whose link is up and answering commands is not
-    offline because its heartbeats run late (seen on the 8x4090 host after a platform restart). Returns node ids declared."""
+    offline because its heartbeats run late (seen after a platform restart). Returns node ids declared."""
     now = now or dt.datetime.now(dt.UTC)
     declared = []
     for node in s.scalars(select(Node)).all():

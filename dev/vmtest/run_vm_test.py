@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bare-metal VM workflow test on ONE machine: marketplace, host-agent in REAL mode (libvirt/KVM, VFIO passthrough, NAT),
 miner bootstrap, validator with the real SSH runner, and the tenant journey (CLI create -> attestation-verified SSH -> delete).
-Everything is the production path except GPU attestation when the profile needs the dev CA (GPUs without device attestation).
+Everything is the production path except GPU attestation when the host runs in dev trust mode (dev CA).
 
 Prerequisites (as root): host-image/scripts/setup-host.sh ran; dev/vmtest/build-images.sh built `verify` and the tenant OS.
 Run as root:  /opt/racksdock/venv/bin/python run_vm_test.py [--os ubuntu24.04] [--duration 600] [--iperf <ip>]
