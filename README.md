@@ -9,7 +9,7 @@ src/racksdock_platform/
                  endpoints, and the console's server side (sessions, sign-in, Google sign-in, /ui/config); the console itself is
                  the separate static site racksdock-ui
   cli/           `racksdock` user CLI; `racksdock ssh` re-verifies attestation client-side and pins the attested host key
-dev/             bootstrap.sh (venv + editable installs of all three repos), test.sh / Makefile (all suites), sim/run_sim.py (whole system as processes)
+dev/             bootstrap.sh (venv + editable installs of all three repos), test.sh / Makefile (all suites), catalog/ (image releases), vmtest/ (single-box test on a real node)
 tests/           conftest.py plus one directory per subpackage
 docs/            per-subpackage notes
 ```
@@ -21,7 +21,7 @@ pip install -e ../racksdock-subnet -e ../racksdock-node -e ".[test]"
 pytest
 ```
 
-Entry points: `racksdock-marketplace serve`, `racksdock`. Run everything locally with `dev/sim/run_sim.py`.
+Entry points: `racksdock-marketplace serve`, `racksdock`.
 
 ## Payments
 

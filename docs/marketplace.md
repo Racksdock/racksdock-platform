@@ -2,7 +2,7 @@
 
 The platform (docs/02, docs/07): REST API, host-agent orchestration, validator and miner endpoints and billing. The web console is the sibling repo `racksdock-ui`; the app loads it through the `racksdock.ui` entry point when it is installed, and serves only the API otherwise.
 
-Run: `racksdock-marketplace serve` (SQLite by default, `RACKSDOCK_DB_URL` for Postgres). Dev: `RACKSDOCK_TRUST_MODE=dev RACKSDOCK_DEV_CA_DIR=... RACKSDOCK_CHAIN=mock RACKSDOCK_CHAIN_FILE=...`.
+Run: `racksdock-marketplace serve` (SQLite by default, `RACKSDOCK_DB_URL` for Postgres). Local runs without a chain: `RACKSDOCK_CHAIN=mock RACKSDOCK_CHAIN_FILE=...`.
 
 What it never does: hold tenant private keys, open an SSH path into a VM, or forward workload telemetry. Every host-agent event and validator record is a signed envelope stored in the evidence table; the public verification pages are rendered from those.
 

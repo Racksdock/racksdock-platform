@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bare-metal VM workflow test on ONE machine: marketplace, host-agent in REAL mode (libvirt/KVM, VFIO passthrough, NAT),
 miner bootstrap, validator with the real SSH runner, and the tenant journey (CLI create -> attestation-verified SSH -> delete).
-Everything is the production path except GPU attestation when the host runs in dev trust mode (dev CA).
+Everything is the production path, NVIDIA GPU attestation included.
 
 Prerequisites (as root): host-image/scripts/setup-host.sh ran; dev/vmtest/build-images.sh built `verify` and the tenant OS.
 Run as root:  /opt/racksdock/venv/bin/python run_vm_test.py [--os ubuntu24.04] [--duration 600] [--iperf <ip>]
@@ -59,7 +59,7 @@ def manual_mode(base: str, public_base: str, host_ip: str, logs: Path, node_id: 
    Node page:    {public_base}/nodes/{node_id}
 
    CLI, in another terminal on this box (same commands a customer runs on a laptop):
-     export RACKSDOCK_HOME=/root/.racksdock-me RACKSDOCK_PROFILE=$RACKSDOCK_PROFILE RACKSDOCK_TRUST_MODE=dev RACKSDOCK_DEV_CA_DIR=/etc/racksdock/devca
+     export RACKSDOCK_HOME=/root/.racksdock-me RACKSDOCK_PROFILE=$RACKSDOCK_PROFILE
      R={cli}
      $R auth signup me@example.com mypassword --api-url {base}
      $R ssh-keys generate --name mykey --out /root/mykey            # or: $R ssh-keys add --name laptop --file ~/.ssh/id_ed25519.pub
@@ -169,7 +169,7 @@ def main() -> int:
         return p.read_text().strip().splitlines()[-1][-n:]
 
     common = {"RACKSDOCK_CHAIN": "mock", "RACKSDOCK_CHAIN_FILE": str(d / "chain.json"), "RACKSDOCK_PLATFORM_URL": base}
-    print(f"profile={base_env.get('RACKSDOCK_PROFILE')} trust={base_env.get('RACKSDOCK_TRUST_MODE')} host_ip={host_ip} images={sorted(built)}")
+    print(f"profile={base_env.get('RACKSDOCK_PROFILE')} host_ip={host_ip} images={sorted(built)}")
     try:
         print("1. iperf3 server + marketplace (offers only the images built on this host)")
         if iperf == host_ip:
@@ -214,8 +214,8 @@ def main() -> int:
         print("  " + (out.strip().splitlines()[-1] if out.strip() else "registered"))
         print(f"   API: {base}   logs: {logs}")
         print("4. validator with the real SSH runner (admission test, then full qualification; VM boots take minutes each)")
-        # verify + score in one process (simulation)
-        spawn("validator", [str(VENV_BIN / "racksdock-validator"), "all-in-one"], {**common, "RACKSDOCK_STATE_DIR": str(d / "validator-state"), "RACKSDOCK_HOTKEY": "5GvalTest", "RACKSDOCK_RUNNER": "ssh",
+        # verify + score in one process
+        spawn("validator", [str(VENV_BIN / "racksdock-validator"), "all-in-one"], {**common, "RACKSDOCK_STATE_DIR": str(d / "validator-state"), "RACKSDOCK_HOTKEY": "5GvalTest",
               "RACKSDOCK_IPERF_ENDPOINTS": iperf, "RACKSDOCK_CANARY_MEAN_S": "21600" if a.manual else "1800",  # manual: keep the node free for people, not canaries
               "RACKSDOCK_CANARY_DEADLINE_S": "900", "RACKSDOCK_INRENTAL_S": "60", "RACKSDOCK_MICROBENCH_S": "120",
               "RACKSDOCK_REACH_S": "15", "RACKSDOCK_TEMPO_S": "300", "RACKSDOCK_LOOP_S": "2"})

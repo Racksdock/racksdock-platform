@@ -12,7 +12,7 @@ from racksdock_subnet.core.chainclient import build_chain
 
 from .config import Settings
 from .db import Database
-from .routers import account, admin, billing, dev, hosts_ws, instances, miners, public, session, validators
+from .routers import account, admin, billing, hosts_ws, instances, miners, public, session, validators
 from .services.auth import SessionSigner
 from .services.billing import meter
 from .services.catalog import Catalog
@@ -47,11 +47,6 @@ def create_app(settings: Settings | None = None, background: bool = True) -> Fas
     app.state.catalog = Catalog(settings.catalog_path)
     app.state.chain = build_chain(settings.chain_kind, path=settings.chain_file, netuid=settings.netuid, network=settings.chain_network)
     app.state.hosts = HostRegistry()
-    if settings.trust.dev and settings.trust.dev_ca_dir is not None and not (settings.trust.dev_ca_dir / "root.pem").exists():
-        from racksdock_subnet.verifier.devca import DevCA
-
-        DevCA.create(settings.trust.dev_ca_dir)
-        log.warning("dev trust mode: created a simulated device CA in %s (the platform plays NVIDIA's role; never use in production)", settings.trust.dev_ca_dir)
     app.state.orchestrator = Orchestrator(app.state.db, settings, app.state.catalog, app.state.hosts)
     app.state.signer = SessionSigner(settings.secret)
     app.state.limiter = AttemptLimiter()
@@ -61,8 +56,6 @@ def create_app(settings: Settings | None = None, background: bool = True) -> Fas
     app.state.platform_key = SigningKey.load_or_create(settings.platform_key_path)
     for r in (public.router, instances.router, account.router, billing.router, session.router, validators.router, miners.router, admin.router, hosts_ws.router):
         app.include_router(r)
-    if settings.trust.dev:
-        app.include_router(dev.router)
     if settings.cors_origins or settings.cors_origin_regex:
         # a console served from another origin (static hosting) calls the API with its session cookie
         app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_origin_regex=settings.cors_origin_regex, allow_credentials=True,

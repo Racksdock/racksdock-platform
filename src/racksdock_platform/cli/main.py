@@ -10,33 +10,10 @@ import typer
 from racksdock_subnet.core.keys import SigningKey
 from racksdock_subnet.core.nonce import new_nonce_hex
 from racksdock_subnet.core.schemas import CreateInstanceRequest, DockerConfiguration, EnvVar, LaunchConfiguration, LaunchType, PortMapping, ScriptConfiguration
-from racksdock_subnet.verifier.config import TrustConfig
 
 from . import config
 from .client import call, make_client
 from .verify import verify_instance, verify_qualification
-
-
-def resolve_trust(c) -> TrustConfig:
-    """RACKSDOCK_TRUST_MODE wins; otherwise ask the platform. In dev mode fetch its public simulated CA into ~/.racksdock/devca."""
-    import os
-
-    from racksdock_subnet.verifier.config import TrustConfig
-
-    if os.environ.get("RACKSDOCK_TRUST_MODE"):
-        return TrustConfig.from_env()
-    mode = call(c, "GET", "/v1/instances/types")["instance_types"][0].get("trust_mode")
-    if mode is None:  # older platform build: the dev-CA endpoint exists only in dev trust mode
-        mode = "dev" if c.get("/v1/dev/devca").status_code == 200 else "prod"
-    if mode != "dev":
-        return TrustConfig(mode="prod", dev_ca_dir=None)
-    ca_dir = config.HOME / "devca"
-    if not (ca_dir / "root.pem").exists():
-        from racksdock_subnet.verifier.cli import fetch_devca
-
-        fetch_devca(str(c.base_url), ca_dir)
-        typer.echo(f"note: platform runs in dev trust mode (simulated attestation); fetched its public dev CA into {ca_dir}", err=True)
-    return TrustConfig(mode="dev", dev_ca_dir=ca_dir)
 
 app = typer.Typer(help="racksdock: rent dedicated 8xB300 servers", no_args_is_help=True)
 auth_app = typer.Typer(help="authentication")
@@ -210,14 +187,13 @@ def ssh(ctx: typer.Context, instance_id: str, check_only: bool = False, insecure
             raise typer.Exit(2)
         recs = call(c, "GET", "/v1/evidence", params={"instance_id": instance_id, "kind": "boot_evidence"})["records"]
         reg = call(c, "GET", f"/v1/nodes/{info['node_id']}/verification")["registration"]
-        trust = resolve_trust(c)
     if not recs:
         typer.echo("no boot evidence published for this instance", err=True)
         if not insecure:
             raise typer.Exit(1)
     p = config.instance_record_path(instance_id)
     local = json.loads(p.read_text()) if p.exists() else None
-    verdict = verify_instance(info, recs[-1]["envelope"], reg["gpu_ids"], local, trust=trust) if recs else None
+    verdict = verify_instance(info, recs[-1]["envelope"], reg["gpu_ids"], local) if recs else None
     if verdict:
         for name, ok, detail in verdict.checks:
             typer.echo(f"[{'ok' if ok else 'FAIL'}] {name} {detail}", err=True)

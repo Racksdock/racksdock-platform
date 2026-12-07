@@ -29,7 +29,7 @@ def test_unset_session_key_and_admin_token_are_random_per_start(monkeypatch):
 
 def test_a_cookie_or_admin_token_built_from_the_old_defaults_is_refused(tmp_path):
     app = create_app(Settings(db_url=f"sqlite:///{tmp_path}/m.db", chain_kind="mock", chain_file=tmp_path / "chain.json", platform_key_path=tmp_path / "platform.key",
-                              trust=TrustConfig(mode="dev", dev_ca_dir=tmp_path / "devca")), background=False)
+                              trust=TrustConfig()), background=False)
     c = TestClient(app)
     uid = "usr_0123456789abcdef"
     forged = uid + "." + hmac.new(PUBLISHED[0].encode(), uid.encode(), hashlib.sha256).hexdigest()

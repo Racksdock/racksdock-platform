@@ -23,13 +23,13 @@ def _rebuild_with_stale_column(db: Database, table: str) -> None:
         conn.execute(text(ddl.replace("PRIMARY KEY", "stale_flag BOOLEAN NOT NULL, \n\tPRIMARY KEY", 1)))
 
 
-def test_a_stale_not_null_column_is_dropped_so_new_nodes_persist(tmp_path, ca):
+def test_a_stale_not_null_column_is_dropped_so_new_nodes_persist(tmp_path):
     url = f"sqlite:///{tmp_path}/old.db"
     db = Database(url)
     _rebuild_with_stale_column(db, "nodes")
     db.engine.dispose()
     st = Settings(db_url=url, base_url="http://test", chain_kind="mock", chain_file=tmp_path / "chain.json", platform_key_path=tmp_path / "platform.key",
-                  trust=TrustConfig(mode="dev", dev_ca_dir=ca.dir))
+                  trust=TrustConfig())
     app = create_app(st, background=False)
     with app.state.db.engine.connect() as conn:
         assert "stale_flag" not in {r[1] for r in conn.execute(text("PRAGMA table_info('nodes')"))}
