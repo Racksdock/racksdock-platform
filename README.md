@@ -56,6 +56,8 @@ The console (racksdock-ui) is a static site on its own origin; this platform is 
 `/auth/google`, `/logout`, and the session cookie the API accepts next to API keys. Settings:
 
 ```
+RACKSDOCK_SECRET=<random, 32+ chars>              # signs the session cookie; unset = a fresh key per start, so every restart signs everyone out
+RACKSDOCK_ADMIN_TOKEN=<random, 32+ chars>         # the X-Admin-Token of /v1/admin; unset = a random token per start, so the admin API is closed
 RACKSDOCK_UI_URL=https://console.example.com      # the console's origin: sign-out and Google sign-in send the browser back there
 RACKSDOCK_COOKIE_SAMESITE=none                    # only when console and API are not the same site (forces Secure: https only)
 RACKSDOCK_CORS_ORIGINS=https://console.example.com   # when the console calls this origin directly (VITE_API_URL) rather than through a proxy

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -24,8 +25,9 @@ class Settings:
     offline_readiness_s: int = 120  # an idle node offline at least this long gets a readiness canary before it is listed again
     probe_timeout_s: float = 3.0
     challenge_timeout_s: float = 60.0
-    admin_token: str = "dev-admin-token"
-    secret: str = "dev-secret-change-me"
+    # no shared defaults: a value published in the source would let anyone call the admin API or forge a session cookie
+    admin_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))  # unset = a random token per start: the admin API is closed until RACKSDOCK_ADMIN_TOKEN is set
+    secret: str = field(default_factory=lambda: secrets.token_urlsafe(32))  # signs console session cookies; unset = a fresh key per start (sessions end at a restart)
     platform_key_path: Path = Path("/etc/racksdock/platform.key")  # signs the scoring snapshot validators consume (created if missing)
     open_validator_enroll: bool = True
     geoip_db: Path = Path("/var/lib/racksdock/GeoLite2-City.mmdb")  # offline MaxMind database if present
@@ -65,8 +67,8 @@ class Settings:
             catalog_path=Path(e("RACKSDOCK_CATALOG_MANIFEST")) if e("RACKSDOCK_CATALOG_MANIFEST") else None,
             catalog_store=Path(e("RACKSDOCK_CATALOG_STORE", "/var/lib/racksdock/catalog")),
             default_price_cents=int(e("RACKSDOCK_PRICE_CENTS", "5000")),
-            admin_token=e("RACKSDOCK_ADMIN_TOKEN", "dev-admin-token"),
-            secret=e("RACKSDOCK_SECRET", "dev-secret-change-me"),
+            admin_token=e("RACKSDOCK_ADMIN_TOKEN") or secrets.token_urlsafe(32),
+            secret=e("RACKSDOCK_SECRET") or secrets.token_urlsafe(32),
             platform_key_path=Path(e("RACKSDOCK_PLATFORM_KEY", "/etc/racksdock/platform.key")),
             open_validator_enroll=e("RACKSDOCK_OPEN_VALIDATOR_ENROLL", "1") == "1",
             validator_enroll_enabled=e("RACKSDOCK_VALIDATOR_ENROLL", "1") == "1",

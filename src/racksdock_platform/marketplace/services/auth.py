@@ -84,5 +84,5 @@ def require_role(*roles: str):
 
 
 def require_admin(request: Request, x_admin_token: str | None = Header(default=None)) -> None:
-    if x_admin_token != request.app.state.settings.admin_token:
+    if not hmac.compare_digest((x_admin_token or "").encode(), request.app.state.settings.admin_token.encode()):
         raise HTTPException(403, "admin token required")
