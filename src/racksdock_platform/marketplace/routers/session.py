@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 
 from ..models import User
-from ..services import google_auth
+from ..services import google_auth, ratelimit
 from ..services.auth import new_api_key
 from ..services.session import COOKIE, ERRORS, current_user, set_cookie, sign_in, to_console
 from .deps import db, settings
@@ -40,10 +40,18 @@ class Credentials(BaseModel):
 @router.post("/auth/signup")
 def auth_password(request: Request, body: Credentials, _db=Depends(db)):
     signup = request.url.path.endswith("signup")
+    if signup:
+        ratelimit.before_signup(request)
+    else:
+        ratelimit.before_login(request, body.email)
     with _db.session() as s:
         user, err = sign_in(s, body.email, body.password, signup)
         if user is None:
+            if not signup:
+                ratelimit.login_failed(request, body.email)
             return JSONResponse({"detail": ERRORS[err]}, status_code=400)
+        if not signup:
+            ratelimit.login_succeeded(request, body.email)
         resp = JSONResponse({"redirect": "/keys" if signup else "/dashboard"})  # a new account adds an SSH key first
         set_cookie(resp, request, user.id)
         return resp

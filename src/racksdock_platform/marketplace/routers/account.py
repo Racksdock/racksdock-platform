@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 
 from ..models import SshKey, Template, User
+from ..services import ratelimit
 from ..services.auth import check_password, hash_password, new_api_key, require_user
 from .deps import db
 
@@ -17,7 +18,8 @@ class SignupRequest(BaseModel):
 
 
 @router.post("/v1/account/signup", status_code=201)
-def signup(body: SignupRequest, _db=Depends(db)):
+def signup(request: Request, body: SignupRequest, _db=Depends(db)):
+    ratelimit.before_signup(request)
     with _db.session() as s:
         if s.scalar(select(User).where(User.email == body.email)):
             raise HTTPException(409, "email exists")
@@ -29,11 +31,14 @@ def signup(body: SignupRequest, _db=Depends(db)):
 
 
 @router.post("/v1/account/login")
-def login(body: SignupRequest, _db=Depends(db)):
+def login(request: Request, body: SignupRequest, _db=Depends(db)):
+    ratelimit.before_login(request, body.email)
     with _db.session() as s:
         u = s.scalar(select(User).where(User.email == body.email))
         if u is None or not check_password(body.password, u.password_hash):
+            ratelimit.login_failed(request, body.email)
             raise HTTPException(401, "bad credentials")
+        ratelimit.login_succeeded(request, body.email)
         return {"user_id": u.id, "api_key": new_api_key(s, u, name="login")}
 
 

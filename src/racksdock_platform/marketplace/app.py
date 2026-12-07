@@ -19,6 +19,7 @@ from .services.catalog import Catalog
 from .services.hosts import HostRegistry
 from .services.orchestrator import Orchestrator
 from .services.payments import Payments
+from .services.ratelimit import AttemptLimiter
 
 log = logging.getLogger("racksdock.marketplace")
 
@@ -53,6 +54,7 @@ def create_app(settings: Settings | None = None, background: bool = True) -> Fas
         log.warning("dev trust mode: created a simulated device CA in %s (the platform plays NVIDIA's role; never use in production)", settings.trust.dev_ca_dir)
     app.state.orchestrator = Orchestrator(app.state.db, settings, app.state.catalog, app.state.hosts)
     app.state.signer = SessionSigner(settings.secret)
+    app.state.limiter = AttemptLimiter()
     app.state.payments = Payments(settings, app.state.db)
     from racksdock_subnet.core.keys import SigningKey
 

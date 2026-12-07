@@ -45,6 +45,10 @@ class Settings:
     nowpayments_ipn_url: str | None = None  # where NOWPayments posts payment updates; default {base_url}/v1/billing/webhooks/nowpayments (an https proxy of it works too)
     free_credits: bool | None = None  # None = on unless this is mainnet (finney) on a real chain
     min_deposit_cents: int = 1000
+    # attempt limits on sign-in and sign-up (services/ratelimit); 0 turns one off
+    login_per_address: int = 30  # sign-in attempts per client address in 10 minutes
+    login_failures_per_account: int = 5  # wrong passwords per account in 15 minutes; a correct sign-in clears them
+    signup_per_address: int = 10  # sign-ups per client address in an hour
     ui_url: str = ""  # the console's origin: sign-out and Google sign-in send the browser back there
     cookie_samesite: str = "lax"  # none when console and API are not the same site (forces Secure: https only)
     google_client_id: str = ""  # Continue with Google (services/google_auth); the console shows the button only when both are set
@@ -82,6 +86,8 @@ class Settings:
             nowpayments_sandbox=e("RACKSDOCK_NOWPAYMENTS_SANDBOX", "0") == "1", nowpayments_ipn_url=e("RACKSDOCK_NOWPAYMENTS_IPN_URL") or None,
             free_credits=None if e("RACKSDOCK_FREE_CREDITS") is None else e("RACKSDOCK_FREE_CREDITS") == "1",
             min_deposit_cents=int(e("RACKSDOCK_MIN_DEPOSIT_CENTS", "1000")),
+            login_per_address=int(e("RACKSDOCK_LOGIN_PER_ADDRESS", "30")), login_failures_per_account=int(e("RACKSDOCK_LOGIN_FAILURES_PER_ACCOUNT", "5")),
+            signup_per_address=int(e("RACKSDOCK_SIGNUP_PER_ADDRESS", "10")),
             credit_cutoff_cents=int(e("RACKSDOCK_CREDIT_CUTOFF_CENTS", "500")),
             ui_url=e("RACKSDOCK_UI_URL", "").strip().rstrip("/"), cookie_samesite=e("RACKSDOCK_COOKIE_SAMESITE", "lax"),
             google_client_id=e("RACKSDOCK_GOOGLE_CLIENT_ID", ""), google_client_secret=e("RACKSDOCK_GOOGLE_CLIENT_SECRET", ""), google_redirect_uri=e("RACKSDOCK_GOOGLE_REDIRECT_URI") or None,
