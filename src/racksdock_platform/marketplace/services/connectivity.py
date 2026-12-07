@@ -93,6 +93,8 @@ def sweep(s, settings, now: dt.datetime | None = None, connected: set[str] | Non
     now = now or dt.datetime.now(dt.UTC)
     declared = []
     for node in s.scalars(select(Node)).all():
+        if node.status == "retired":
+            continue  # it has left the network: nothing to wait for, no outage to record
         stale = bool(node.last_heartbeat_at) and (now - _ts(node.last_heartbeat_at)).total_seconds() > settings.host_offline_after_s
         if stale and connected is not None and node.node_id in connected:
             if node.host_connected:

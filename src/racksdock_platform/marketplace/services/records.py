@@ -11,7 +11,7 @@ from racksdock_subnet.core.profile import get as profile_get
 from racksdock_subnet.core.schemas import CanaryResult, InRentalCheckResult, QualificationRecord, RegistrationRecord
 from sqlalchemy import select
 
-from ..models import EvidenceRecord, Node, Strike
+from ..models import EvidenceRecord, Node, Strike, now_iso
 
 log = logging.getLogger("racksdock.marketplace.records")
 
@@ -72,6 +72,15 @@ def ingest_registration(session, env: SignedEnvelope, chain, default_price_cents
         node.region = rec.claimed_spec.region
         node.status = "registered"
         node.needs_readiness = True
+    # one host agent runs one node. A host key that registers other GPUs than the node it registered before has had its hardware
+    # replaced (seen: a spot server that came back on another machine, same disk and address, eight different GPUs). The node
+    # it registered before cannot return under this host, so it has left the network; were those GPUs to come back, their
+    # registration brings the node back the same way.
+    for old in session.scalars(select(Node).where(Node.miner_service_key == rec.miner_service_key, Node.node_id != rec.node_id, Node.status != "retired")).all():
+        log.warning("node %s retired: its host registered other GPUs as node %s", old.node_id[:16], rec.node_id[:16])
+        old.status = "retired"
+        old.host_connected = False
+        old.offline_since = old.offline_since or now_iso()
     store_envelope(session, env, "registration", node_id=rec.node_id)
     return node
 

@@ -40,6 +40,10 @@ class HostRegistry:
         return self.by_node.get(node_id)
 
     def bind_node(self, sess: HostSession, node_id: str) -> None:
+        """A host answers for one node: binding it to another (it registered other GPUs) ends what it answered for before, so no
+        command for the old node reaches this host."""
+        for other in [n for n, s in self.by_node.items() if s is sess and n != node_id]:
+            del self.by_node[other]
         sess.node_id = node_id
         self.by_node[node_id] = sess
 

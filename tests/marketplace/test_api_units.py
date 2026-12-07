@@ -1009,3 +1009,40 @@ def test_negative_balance_alerts_once_then_the_cutoff_deletes_every_server(app):
     with app.state.db.session() as s:  # custom cutoff
         s.get(User, uid).credits_cents = -120
         assert meter(s, now=t + dt.timedelta(minutes=6), cutoff_cents=100) and s.get(User, uid).credit_alert_at
+
+
+@pytest.mark.asyncio
+async def test_a_host_that_registers_other_gpus_retires_the_node_it_registered_before(app):
+    """The first real node was a spot server: the provider took it back and returned it on another machine, same disk and host key,
+    eight different GPUs. Its new registration is a new node. The node that host registered before cannot come back under it, so
+    it leaves the network: no page, no host to send commands to. Other hosts' nodes are untouched, and the old GPUs coming back
+    bring the old node back the same way."""
+    from racksdock_platform.marketplace.services.hosts import HostSession
+
+    c = TestClient(app)
+    chain, hosts = app.state.chain, app.state.orchestrator.hosts
+    host, neighbour = SigningKey.generate(), SigningKey.generate()
+    before, r = register_node(c, chain, host, [f"sha256:a{i:063x}" for i in range(8)], hotkey="5Fspot")
+    assert r.status_code == 201, r.text
+    other, r = register_node(c, chain, neighbour, [f"sha256:b{i:063x}" for i in range(8)], hotkey="5Fneighbour")
+    assert r.status_code == 201, r.text
+    sess = HostSession(ws=None, host_pubkey=host.public.hex, node_id=before.node_id, hello={})
+    hosts.by_key[sess.host_pubkey] = sess
+    hosts.bind_node(sess, before.node_id)
+
+    after, r = register_node(c, chain, host, [f"sha256:c{i:063x}" for i in range(8)], hotkey="5Fspot")
+    assert r.status_code == 201, r.text
+    with app.state.db.session() as s:
+        gone, new = s.get(Node, before.node_id), s.get(Node, after.node_id)
+        assert (gone.status, bool(gone.host_connected), bool(gone.offline_since)) == ("retired", False, True)
+        assert (new.status, bool(new.host_connected)) == ("registered", True)
+        assert s.get(Node, other.node_id).status == "registered"
+    assert hosts.session_for(before.node_id) is None and hosts.session_for(after.node_id) is sess
+    assert c.get(f"/v1/nodes/{before.node_id}/verification").status_code == 404
+    assert c.get(f"/v1/nodes/{after.node_id}/verification").status_code == 200
+
+    back, r = register_node(c, chain, host, before.gpu_ids, hotkey="5Fspot")
+    assert r.status_code == 201 and back.node_id == before.node_id, r.text
+    with app.state.db.session() as s:
+        assert s.get(Node, before.node_id).status == "registered" and s.get(Node, after.node_id).status == "retired"
+    assert hosts.session_for(after.node_id) is None and hosts.session_for(before.node_id) is sess
