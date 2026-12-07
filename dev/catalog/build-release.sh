@@ -23,3 +23,4 @@ ARGS=(--driver "$DRIVER"); [[ ",$KINDS," == *",container,"* ]] && ARGS+=(--conta
 "$IMAGES" manifest build "$OUT_DIR" "$RELEASE" --out "$OUT_DIR/manifest.json" "${ARGS[@]}"
 echo "release $RELEASE staged in $OUT_DIR:"; ls -la "$OUT_DIR"
 echo "next, on the platform server: bash dev/catalog/publish-release.sh $RELEASE <build-host-ssh-alias> $OUT_DIR"
+echo "(only some templates or kinds rebuilt: bash dev/catalog/publish-patch-release.sh $RELEASE <build-host-ssh-alias|local> $OUT_DIR $*)"

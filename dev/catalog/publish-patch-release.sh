@@ -2,6 +2,8 @@
 # Publish a PATCH release ON THE PLATFORM SERVER: a new release that rebuilds only some templates and keeps every other image
 # of the previous release byte for byte (hard links in the store, same `version`), so hosts download only what changed.
 #   bash publish-patch-release.sh v2026.10.2 <build-host> /var/lib/racksdock/release/v2026.10.2 verify
+#   bash publish-patch-release.sh v2026.12.1 local /var/lib/racksdock/release/v2026.12.1 verify ubuntu24.04 pytorch-2.9-cuda13.0
+# <build-host> `local`: the release was staged on this server (container images need only Docker; VM images need KVM elsewhere).
 # The build host staged `manifest.json` + archives for the rebuilt templates (container-image/build.sh + `racksdock-images
 # manifest build ... --containers --archive`). For a rebuilt template whose VM image was NOT rebuilt, the previous qcow2 is
 # carried over under the NEW version (entry.file keeps the old file name, so hosts that have it do not download it again).
@@ -15,13 +17,23 @@ SSH_OPTS=(-o BatchMode=yes); [ -n "${SSH_CONFIG:-}" ] && SSH_OPTS+=(-F "$SSH_CON
 PREV="$(readlink -f "$STORE/current")"; DEST="$STORE/$RELEASE"; mkdir -p "$DEST"
 [ -f "$PREV/manifest.json" ] || { echo "no previous release at $STORE/current"; exit 1; }
 echo "== previous release: $PREV"
-echo "== pulling rebuilt templates (${REBUILT[*]}) from $BUILD_HOST:$SRC"
-for f in $(ssh "${SSH_OPTS[@]}" "$BUILD_HOST" "cd $SRC && ls manifest.json *.qcow2 *.container.tar 2>/dev/null"); do
-  if [ -f "$DEST/$f" ] && [ "$f" != manifest.json ]; then
-    R=$(ssh "${SSH_OPTS[@]}" "$BUILD_HOST" "stat -c %s $SRC/$f"); L=$(stat -c %s "$DEST/$f"); [ "$R" = "$L" ] && { echo "   $f already here"; continue; }
-  fi
-  echo "   $f"; scp "${SSH_OPTS[@]}" -q "$BUILD_HOST:$SRC/$f" "$DEST/$f"
-done
+if [ "$BUILD_HOST" = local ]; then
+  echo "== taking rebuilt templates (${REBUILT[*]}) from $SRC on this server"
+  [ -f "$SRC/manifest.json" ] || { echo "no manifest.json in $SRC (run build-release.sh first)"; exit 1; }
+  for f in $(cd "$SRC" && ls manifest.json *.qcow2 *.container.tar 2>/dev/null); do
+    if [ "$f" = manifest.json ]; then cp "$SRC/$f" "$DEST/$f"; continue; fi
+    if [ -f "$DEST/$f" ] && [ "$(stat -c %s "$SRC/$f")" = "$(stat -c %s "$DEST/$f")" ]; then echo "   $f already here"; continue; fi
+    echo "   $f"; ln -f "$SRC/$f" "$DEST/$f" 2>/dev/null || cp "$SRC/$f" "$DEST/$f"   # same filesystem: a hard link, no second copy
+  done
+else
+  echo "== pulling rebuilt templates (${REBUILT[*]}) from $BUILD_HOST:$SRC"
+  for f in $(ssh "${SSH_OPTS[@]}" "$BUILD_HOST" "cd $SRC && ls manifest.json *.qcow2 *.container.tar 2>/dev/null"); do
+    if [ -f "$DEST/$f" ] && [ "$f" != manifest.json ]; then
+      R=$(ssh "${SSH_OPTS[@]}" "$BUILD_HOST" "stat -c %s $SRC/$f"); L=$(stat -c %s "$DEST/$f"); [ "$R" = "$L" ] && { echo "   $f already here"; continue; }
+    fi
+    echo "   $f"; scp "${SSH_OPTS[@]}" -q "$BUILD_HOST:$SRC/$f" "$DEST/$f"
+  done
+fi
 mv "$DEST/manifest.json" "$DEST/manifest.rebuilt.json"
 echo "== carrying over unchanged images from $PREV (hard links)"
 for f in "$PREV"/*.qcow2 "$PREV"/*.container.tar; do [ -f "$f" ] && [ ! -e "$DEST/$(basename "$f")" ] && ln "$f" "$DEST/$(basename "$f")" || true; done
