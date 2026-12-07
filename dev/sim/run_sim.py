@@ -110,12 +110,12 @@ def main() -> int:
         home = d / "cli-home"
         cli_env = {**os.environ, **common, "RACKSDOCK_HOME": str(home)}
         racksdock = str(VENV_BIN / "racksdock")
-        run([racksdock, "auth", "signup", "demo@example.com", "password1", "--api-url", base], env=cli_env)
-        run([racksdock, "ssh-keys", "generate", "--name", "demo", "--out", str(d / "demo_key")], env=cli_env)
+        run([racksdock, "auth", "signup", "dev@example.com", "password1", "--api-url", base], env=cli_env)
+        run([racksdock, "ssh-keys", "generate", "--name", "dev", "--out", str(d / "dev_key")], env=cli_env)
         cfg = json.loads((home / "config.json").read_text())
         httpx.post(f"{base}/v1/billing/credits/purchase", json={"cents": 100000}, headers={"X-API-KEY": cfg["api_key"]})
         node_id = types["availability"][0]["node_id"]
-        iid = run([racksdock, "instances", "create", "--name", "demo-1", "--node", node_id, "--os", "ubuntu24.04_cuda13.x", "--env", "WANDB_MODE=offline", "--docker", "vllm/vllm-openai:v0.1", "--port", "8000:8000"], env=cli_env).stdout.strip().splitlines()[-1]
+        iid = run([racksdock, "instances", "create", "--name", "dev-1", "--node", node_id, "--os", "ubuntu24.04_cuda13.x", "--env", "WANDB_MODE=offline", "--docker", "vllm/vllm-openai:v0.1", "--port", "8000:8000"], env=cli_env).stdout.strip().splitlines()[-1]
         print(f"  created instance {iid}")
         for _ in range(120):
             info = httpx.get(f"{base}/v1/instances/{iid}/info", headers={"X-API-KEY": cfg["api_key"]}, timeout=5).json()
@@ -125,7 +125,7 @@ def main() -> int:
         print(f"  status={info['status']} ip={info['ip']}:{info['ssh_port']} attestation={info['attestation']['status']} gpu_ids_match={info['attestation']['gpu_ids_match']}")
         chk = subprocess.run([racksdock, "ssh", iid, "--check-only"], env=cli_env, capture_output=True, text=True)
         print("  " + chk.stderr.strip().splitlines()[-1] if chk.stderr else chk.stdout)
-        print(f"  console: {base}/  (login demo@example.com / password1)   node page: {base}/nodes/{node_id}")
+        print(f"  console: {base}/  (login dev@example.com / password1)   node page: {base}/nodes/{node_id}")
         t_end = time.time() + a.duration
         while time.time() < t_end:
             time.sleep(15)

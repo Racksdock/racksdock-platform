@@ -144,12 +144,12 @@ def main() -> int:
         home = d / "cli-home"
         cli_env = {**common, "RACKSDOCK_HOME": str(home)}
         cli = str(VENV_BIN / "racksdock")
-        run([cli, "auth", "signup", "demo@example.com", "password1", "--api-url", base], cli_env)
-        run([cli, "ssh-keys", "generate", "--name", "demo", "--out", str(d / "demo_key")], cli_env)
+        run([cli, "auth", "signup", "dev@example.com", "password1", "--api-url", base], cli_env)
+        run([cli, "ssh-keys", "generate", "--name", "dev", "--out", str(d / "dev_key")], cli_env)
         cfg = json.loads((home / "config.json").read_text())
         httpx.post(f"{base}/v1/billing/credits/purchase", json={"cents": 100000}, headers={"X-API-KEY": cfg["api_key"]})
         node_id = types["availability"][0]["node_id"]
-        iid = run([cli, "instances", "create", "--name", "a100-demo", "--node", node_id, "--os", "ubuntu24.04"], cli_env).stdout.strip().splitlines()[-1]
+        iid = run([cli, "instances", "create", "--name", "a100-dev", "--node", node_id, "--os", "ubuntu24.04"], cli_env).stdout.strip().splitlines()[-1]
         for _ in range(240):
             info = httpx.get(f"{base}/v1/instances/{iid}/info", headers={"X-API-KEY": cfg["api_key"]}, timeout=5).json()
             if info["status"] in ("active", "error"):
@@ -158,7 +158,7 @@ def main() -> int:
         print(f"  instance {iid}: status={info['status']} ip={info['ip']}:{info['ssh_port']} attestation={info['attestation']['status']} gpu_ids_match={info['attestation']['gpu_ids_match']}")
         chk = subprocess.run([cli, "ssh", iid, "--check-only"], env={**base_env, **cli_env}, capture_output=True, text=True)
         print("  " + (chk.stderr.strip().splitlines()[-1] if chk.stderr else chk.stdout))
-        print(f"  real login:  ssh -i {d}/demo_key -p {info['ssh_port']} ubuntu@{info['ip']}   (or: racksdock ssh {iid})")
+        print(f"  real login:  ssh -i {d}/dev_key -p {info['ssh_port']} ubuntu@{info['ip']}   (or: racksdock ssh {iid})")
         print(f"  console: {base}/  node page: {base}/nodes/{node_id}")
         t_end = time.time() + a.duration
         while time.time() < t_end:

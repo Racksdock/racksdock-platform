@@ -266,12 +266,12 @@ def main() -> int:
         home = d / "cli-home"
         cli_env = {**common, "RACKSDOCK_HOME": str(home)}
         cli = str(VENV_BIN / "racksdock")
-        run([cli, "auth", "signup", "demo@example.com", "password1", "--api-url", base], cli_env)
-        run([cli, "ssh-keys", "generate", "--name", "demo", "--out", str(d / "demo_key")], cli_env)
+        run([cli, "auth", "signup", "dev@example.com", "password1", "--api-url", base], cli_env)
+        run([cli, "ssh-keys", "generate", "--name", "dev", "--out", str(d / "dev_key")], cli_env)
         cfg = json.loads((home / "config.json").read_text())
         httpx.post(f"{base}/v1/billing/credits/purchase", json={"cents": 100000}, headers={"X-API-KEY": cfg["api_key"]})
         node_id = types["availability"][0]["node_id"]
-        iid = run([cli, "instances", "create", "--name", "vm-demo", "--node", node_id, "--os", a.os], cli_env).stdout.strip().splitlines()[-1]
+        iid = run([cli, "instances", "create", "--name", "vm-dev", "--node", node_id, "--os", a.os], cli_env).stdout.strip().splitlines()[-1]
         t0 = time.time()
         info = {"status": "creating"}
         while time.time() - t0 < 1200:
@@ -285,11 +285,11 @@ def main() -> int:
             return 1
         chk = subprocess.run([cli, "ssh", iid, "--check-only"], env={**base_env, **cli_env}, capture_output=True, text=True)
         print("  " + (chk.stderr.strip().splitlines()[-1] if chk.stderr else chk.stdout))
-        gpu = subprocess.run(["ssh", "-i", str(d / "demo_key"), "-p", str(info["ssh_port"]), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+        gpu = subprocess.run(["ssh", "-i", str(d / "dev_key"), "-p", str(info["ssh_port"]), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                               "-o", "ConnectTimeout=20", f"ubuntu@{info['ip']}", "nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader; nproc; free -g | head -2; lsblk -d -o NAME,SIZE | grep -v loop"],
                              capture_output=True, text=True)
         print("  inside the tenant VM:\n    " + (gpu.stdout.strip() or gpu.stderr.strip()[-500:]).replace("\n", "\n    "))
-        print(f"  real login:  ssh -i {d}/demo_key -p {info['ssh_port']} ubuntu@{info['ip']}   (or: racksdock ssh {iid})")
+        print(f"  real login:  ssh -i {d}/dev_key -p {info['ssh_port']} ubuntu@{info['ip']}   (or: racksdock ssh {iid})")
         print(f"  host view:   virsh list; virsh dominfo racksdock-{iid}; iptables -t nat -S | grep racksdock-nat")
         print(f"  console: {base}/  node page: {base}/nodes/{node_id}")
         t_end = time.time() + a.duration
