@@ -860,6 +860,22 @@ def test_snapshot_is_reproducible_from_public_endpoints_and_windows_are_aligned(
     params = c.get("/v1/scoring/params").json()
     assert "funded_slots" not in params and "qualification_validity_s" not in params and params["perf_floor"] == 0.9
     assert "leases" in c.get("/v1/leases").json()
+    # a node that was retired (its host registered other GPUs) is in no public listing, so it is in no snapshot either:
+    # `racksdock-validator audit` must still find nothing to report
+    host2 = SigningKey.generate()
+    ids2 = [f"sha256:c{i:063x}" for i in range(8)]
+    rec2 = RegistrationRecord(node_id=node_id_from_gpu_ids(ids2, expected=8), gpu_ids=ids2, profile="b300x8", deployment="vm", miner_hotkey="5Faudit", miner_service_key=host2.public.hex,
+                              claimed_spec=ClaimedSpec(vcpus=8, memory_gb=64, nvme_tb=1, network_gbps=10, region="lab"), host_image_version="h")
+    app.state.chain.commit("5Faudit", hash_obj(rec2.model_dump(by_alias=True)))
+    assert c.post("/v1/miners/register", json={"envelope": SignedEnvelope.create("registration", rec2.model_dump(by_alias=True), host2).model_dump()}).status_code == 201
+    listed = c.get("/v1/scoring/snapshot", params={"tempo_s": 1260}).json()["envelope"]["payload"]
+    assert {i["node_id"] for i in listed["inputs"]} == {rec.node_id, rec2.node_id}
+    with app.state.db.session() as s:
+        s.get(Node, rec2.node_id).status = "retired"
+    snap3 = c.get("/v1/scoring/snapshot", params={"tempo_s": 1260}).json()["envelope"]["payload"]
+    assert [i["node_id"] for i in snap3["inputs"]] == [rec.node_id]
+    assert compare_inputs(inputs_from_snapshot(snap3), rebuild_inputs(fetch_json, snap3)) == []
+    assert score_snapshot(snap3).hotkey_weights == res.hotkey_weights  # a retired node never scored: the weights do not move
 
 
 @pytest.mark.asyncio

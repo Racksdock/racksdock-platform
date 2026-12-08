@@ -20,8 +20,10 @@ EVIDENCE_KINDS = ("canary", "inrental", "probe")
 
 
 def node_rows(s) -> list[dict]:
+    """The nodes a snapshot covers: every node except retired ones. A retired node has left the network and is in no public
+    listing, so a snapshot that carried it could not be rebuilt from the public endpoints. It could not score either way."""
     out = []
-    for n in s.scalars(select(Node)).all():
+    for n in s.scalars(select(Node).where(Node.status != "retired")).all():
         live = s.scalar(select(Lease).where(Lease.node_id == n.node_id, Lease.released_at.is_(None)))
         out.append({
             "node_id": n.node_id, "miner_hotkey": n.miner_hotkey, "miner_service_key": n.miner_service_key, "status": n.status, "region": n.region,
