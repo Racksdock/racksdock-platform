@@ -11,6 +11,7 @@ from racksdock_subnet.core.envelope import SignedEnvelope
 from racksdock_subnet.core.keys import SigningKey
 from racksdock_subnet.validator.snapshot import build_inputs
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from ..models import EvidenceRecord, Instance, Lease, Node, ScoringRound
 from .connectivity import outages_for
@@ -105,11 +106,16 @@ def build_snapshot(db, verification_of, platform_key: SigningKey, tempo_s: float
         "inputs": [asdict(i) for i in inputs],
     }
     json.dumps(payload)  # must be JSON-serializable (dataclasses hold plain values)
-    with db.session() as s:
-        if s.get(ScoringRound, _iso(window_end)) is None:
-            res = score_tempo(inputs, window_end, tempo_s / 60, Params(), utilization_7d=util)
-            s.add(ScoringRound(window_end=_iso(window_end), window_start=_iso(window_start), tempo_s=tempo_s, scored=res.scored,
-                               hotkey_weights=res.hotkey_weights, burn=res.burn))
+    try:
+        with db.session() as s:
+            if s.get(ScoringRound, _iso(window_end)) is None:
+                res = score_tempo(inputs, window_end, tempo_s / 60, Params(), utilization_7d=util)
+                s.add(ScoringRound(window_end=_iso(window_end), window_start=_iso(window_start), tempo_s=tempo_s, scored=res.scored,
+                                   hotkey_weights=res.hotkey_weights, burn=res.burn))
+    except IntegrityError:
+        # two validators asked for this window in the same second and the other request recorded it between this one's look
+        # and its insert. The round is on record, which is all the insert was for: this request still gets its snapshot.
+        pass
     return SignedEnvelope.create(SNAPSHOT_KIND, payload, platform_key)
 
 

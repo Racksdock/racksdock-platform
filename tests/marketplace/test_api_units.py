@@ -1251,3 +1251,33 @@ def test_revenue_is_the_rented_hours_of_the_public_ledgers_times_the_price(app):
     assert r.status_code == 200 and r.json()["as_of"].endswith("T00:00:00Z")
     assert (r.json()["rentals"], r.json()["rented_hours"], r.json()["revenue_cents"]) == (3, 9.5, 47500)
     assert set(r.json()["nodes"][0]) == {"node_id", "rentals", "rented_seconds", "rented_hours", "revenue_cents"}
+
+
+def test_two_validators_asking_for_the_same_window_at_once_both_get_their_snapshot(app, monkeypatch):
+    """The platform records its own scoring of a window the first time a snapshot for it is built. Two validators that ask in
+    the same second both find no record yet: the second one's insert is refused by the database. That request still answers
+    (the round is on record, which is all the insert was for), and the window has one round."""
+    from racksdock_subnet.validator import scorer
+
+    from racksdock_platform.marketplace.models import ScoringRound
+    from racksdock_platform.marketplace.services.scoring import _iso
+
+    real, raced = scorer.score_tempo, []
+
+    def score_while_the_other_request_records_the_round(inputs, window_end, tempo_min, *a, **kw):
+        res = real(inputs, window_end, tempo_min, *a, **kw)
+        if not raced:  # the other validator's request finishes between this one's look and its insert
+            raced.append(_iso(window_end))
+            with app.state.db.session() as s:
+                s.add(ScoringRound(window_end=_iso(window_end), window_start=_iso(window_end), tempo_s=tempo_min * 60, scored=res.scored, hotkey_weights=res.hotkey_weights, burn=res.burn))
+        return res
+
+    monkeypatch.setattr(scorer, "score_tempo", score_while_the_other_request_records_the_round)
+    c = TestClient(app)
+    r = c.get("/v1/scoring/snapshot", params={"tempo_s": 1260})
+    assert r.status_code == 200 and raced, r.text
+    assert r.json()["envelope"]["payload"]["window_end"] == raced[0]
+    with app.state.db.session() as s:
+        assert len(s.scalars(select(ScoringRound).where(ScoringRound.window_end == raced[0])).all()) == 1
+    assert c.get("/v1/scoring/snapshot", params={"tempo_s": 1260}).status_code == 200  # and the next request for the window is the ordinary case
+
