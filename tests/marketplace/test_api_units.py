@@ -1211,3 +1211,43 @@ def test_retiring_ends_every_kind_of_open_rental(app):
         assert lease.released_at == lease.active_at == iso(now - dt.timedelta(minutes=30)) and s.get(Instance, iid2).status == "error"
         assert sweep(s, app.state.settings, now) == [] and s.get(Instance, iid2).status_details.startswith("this server's node left the network")
     assert c.get("/v1/leases", params={"live_only": "true"}).json()["leases"] == []
+
+
+def test_revenue_is_the_rented_hours_of_the_public_ledgers_times_the_price(app):
+    """Rented hours x the hourly price, from the lease and outage ledgers alone, cut at the last midnight UTC so the figure
+    changes once a day. Time the host was away is taken out; the verifier's sessions and rentals that never ran do not count."""
+    import datetime as dt
+
+    from racksdock_platform.marketplace.models import HostOutage
+    from racksdock_platform.marketplace.services.revenue import rental_revenue
+
+    def lease(node, start, end=None, **kw):
+        return Lease(instance_id=f"inst_{node}_{start}", node_id=f"sha256:{node}", tenant_nonce="0", user_data_hash="h",
+                     **{"mode": "tenant", "is_validator": False, "created_at": start, "active_at": start, "released_at": end, **kw})
+
+    with app.state.db.session() as s:
+        for n in ("x", "y", "z"):
+            s.add(Node(node_id=f"sha256:{n}", miner_hotkey="5F", miner_service_key="aa", registration={}, registration_hash=f"h{n}", status="retired" if n == "x" else "qualified"))
+        s.flush()
+        s.add(lease("x", "2026-10-22T04:00:00Z", "2026-10-22T10:00:00Z"))  # 6 h on a node that has since retired ...
+        s.add(HostOutage(node_id="sha256:x", started_at="2026-10-22T05:00:00Z", ended_at="2026-10-22T05:30:00Z", rented=True))  # ... 30 min of them offline
+        s.add(lease("y", "2026-10-24T20:00:00Z"))  # still rented: counted up to the cut ...
+        s.add(HostOutage(node_id="sha256:y", started_at="2026-10-24T23:00:00Z", rented=True))  # ... but its host has been away since 23:00
+        s.add(lease("z", "2026-10-25T01:00:00Z", "2026-10-25T02:00:00Z"))  # after the cut: counts from tomorrow
+        s.add(lease("z", "2026-10-21T00:00:00Z", "2026-10-21T02:00:00Z", mode="verify", is_validator=True))  # the verifier's session
+        s.add(lease("x", "2026-10-23T00:00:00Z", "2026-10-23T00:05:00Z", active_at=None))  # never became active
+
+    with app.state.db.session() as s:
+        today = rental_revenue(s, 5000, now=dt.datetime(2026, 10, 25, 9, 0, tzinfo=dt.UTC))
+        same_day = rental_revenue(s, 5000, now=dt.datetime(2026, 10, 25, 23, 59, 59, tzinfo=dt.UTC))
+        tomorrow = rental_revenue(s, 5000, now=dt.datetime(2026, 10, 26, 0, 0, 1, tzinfo=dt.UTC))
+    assert (today["as_of"], today["next_update"], today["hourly_price_cents"]) == ("2026-10-25T00:00:00Z", "2026-10-26T00:00:00Z", 5000)
+    assert (today["rentals"], today["rented_seconds"], today["rented_hours"], today["revenue_cents"]) == (2, 8.5 * 3600, 8.5, 42500)
+    assert [(n["node_id"], n["rentals"], n["rented_hours"], n["revenue_cents"]) for n in today["nodes"]] == [("sha256:x", 1, 5.5, 27500), ("sha256:y", 1, 3.0, 15000)]
+    assert same_day == today  # one figure per day
+    assert (tomorrow["as_of"], tomorrow["rentals"], tomorrow["rented_hours"], tomorrow["revenue_cents"]) == ("2026-10-26T00:00:00Z", 3, 9.5, 47500)
+
+    r = TestClient(app).get("/v1/revenue")  # public, no session; here every lease above is in the past
+    assert r.status_code == 200 and r.json()["as_of"].endswith("T00:00:00Z")
+    assert (r.json()["rentals"], r.json()["rented_hours"], r.json()["revenue_cents"]) == (3, 9.5, 47500)
+    assert set(r.json()["nodes"][0]) == {"node_id", "rentals", "rented_seconds", "rented_hours", "revenue_cents"}

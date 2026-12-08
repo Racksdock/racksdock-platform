@@ -76,7 +76,7 @@ The interactive reference is at [api.racksdock.com/docs](https://api.racksdock.c
 | SSH keys | `GET /v1/sshkeys`, `POST /v1/sshkeys/add`, `POST /v1/sshkeys/{id}/setdefault`, `POST /v1/sshkeys/{id}/delete` | API key |
 | Templates | `GET /v1/templates`, `POST /v1/templates/save`, `POST /v1/templates/{id}/update`, `POST /v1/templates/{id}/delete` | API key |
 | Billing | `/v1/billing/...`: usage, deposits, payment methods, wallet links | API key |
-| Evidence and scoring | `GET /v1/evidence/{content_hash}`, `GET /v1/leases`, `GET /v1/outages`, `GET /v1/scoring/snapshot`, `GET /v1/scoring/params`, `GET /v1/scoring/rounds`, `GET /v1/platform/key` | Public |
+| Evidence and scoring | `GET /v1/evidence/{content_hash}`, `GET /v1/leases`, `GET /v1/outages`, `GET /v1/revenue`, `GET /v1/scoring/snapshot`, `GET /v1/scoring/params`, `GET /v1/scoring/rounds`, `GET /v1/platform/key` | Public |
 | Miners and the verifier | `/v1/miners/...`, `/v1/validators/...` | Signed records, enrolled key |
 | Host agents | WebSocket `/v1/hosts/ws` | Host key |
 

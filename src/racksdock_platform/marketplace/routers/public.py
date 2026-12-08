@@ -12,6 +12,7 @@ from ..models import EvidenceRecord, HostOutage, Lease, Node, Strike
 from ..services.catalog import availability, progress_view
 from ..services.connectivity import outages_for
 from ..services.records import active_strikes
+from ..services.revenue import rental_revenue
 from .deps import catalog, db, settings
 
 router = APIRouter(tags=["public"])
@@ -86,6 +87,15 @@ def outages_public(node_id: str | None = None, since: str | None = None, limit: 
     with _db.session() as s:
         rows = s.scalars(q.limit(min(limit, 5000))).all()
         return {"outages": [{"node_id": o.node_id, "started_at": o.started_at, "ended_at": o.ended_at, "rented": o.rented, "reason": o.reason} for o in rows]}
+
+
+@router.get("/v1/revenue")
+def revenue_public(_db=Depends(db), st=Depends(settings)):
+    """Rental revenue so far: the hours tenants rented (the lease ledger minus the outages inside each lease) times the
+    platform's hourly price, in total and per node. It covers everything up to the last midnight UTC (`as_of`), so it changes
+    once a day; anyone can redo the sum from /v1/leases and /v1/outages. No tenant data, no account data."""
+    with _db.session() as s:
+        return rental_revenue(s, st.default_price_cents)
 
 
 @router.get("/v1/catalog")
