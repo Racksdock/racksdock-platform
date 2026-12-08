@@ -11,7 +11,8 @@ from racksdock_subnet.core.profile import get as profile_get
 from racksdock_subnet.core.schemas import CanaryResult, InRentalCheckResult, QualificationRecord, RegistrationRecord
 from sqlalchemy import select
 
-from ..models import EvidenceRecord, Node, Strike, now_iso
+from ..models import EvidenceRecord, Node, Strike
+from .connectivity import retire
 
 log = logging.getLogger("racksdock.marketplace.records")
 
@@ -78,9 +79,7 @@ def ingest_registration(session, env: SignedEnvelope, chain, default_price_cents
     # registration brings the node back the same way.
     for old in session.scalars(select(Node).where(Node.miner_service_key == rec.miner_service_key, Node.node_id != rec.node_id, Node.status != "retired")).all():
         log.warning("node %s retired: its host registered other GPUs as node %s", old.node_id[:16], rec.node_id[:16])
-        old.status = "retired"
-        old.host_connected = False
-        old.offline_since = old.offline_since or now_iso()
+        retire(session, old)
     store_envelope(session, env, "registration", node_id=rec.node_id)
     return node
 

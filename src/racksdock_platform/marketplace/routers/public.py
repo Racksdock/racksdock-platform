@@ -8,7 +8,7 @@ from racksdock_subnet.core.profile import deployment_modes
 from racksdock_subnet.core.profile import get as profile_get
 from sqlalchemy import select
 
-from ..models import EvidenceRecord, Lease, Node, Strike
+from ..models import EvidenceRecord, HostOutage, Lease, Node, Strike
 from ..services.catalog import availability, progress_view
 from ..services.connectivity import outages_for
 from ..services.records import active_strikes
@@ -57,9 +57,12 @@ def scoring_rounds(limit: int = 50, _db=Depends(db)):
 
 
 @router.get("/v1/leases")
-def leases_public(live_only: bool = False, since: str | None = None, limit: int = 2000, _db=Depends(db)):
-    """The lease ledger (docs/02 §5): which node was leased when, by a tenant or the verifier. No tenant data, no addresses."""
+def leases_public(live_only: bool = False, since: str | None = None, node_id: str | None = None, limit: int = 2000, _db=Depends(db)):
+    """The lease ledger (docs/02 §5): which node was leased when, by a tenant or the verifier. No tenant data, no addresses.
+    An entry stays when the rental ends and when its node goes offline or is retired; node_id narrows it to one node."""
     q = select(Lease).order_by(Lease.created_at)
+    if node_id:
+        q = q.where(Lease.node_id == node_id)
     if live_only:
         q = q.where(Lease.released_at.is_(None))
     if since:
@@ -68,6 +71,21 @@ def leases_public(live_only: bool = False, since: str | None = None, limit: int 
         rows = s.scalars(q.limit(min(limit, 5000))).all()
         return {"leases": [{"lease_id": x.lease_id, "instance_id": x.instance_id, "node_id": x.node_id, "mode": x.mode, "is_validator": x.is_validator,
                             "created_at": x.created_at, "active_at": x.active_at, "released_at": x.released_at} for x in rows]}
+
+
+@router.get("/v1/outages")
+def outages_public(node_id: str | None = None, since: str | None = None, limit: int = 2000, _db=Depends(db)):
+    """The host outage ledger: when a node's host was unreachable (ended_at null = still away) and whether a tenant was renting
+    it then. A lease minus the outages inside it is the time the node really served, for retired nodes too, whose own page
+    is gone. No tenant data, no addresses."""
+    q = select(HostOutage).order_by(HostOutage.started_at)
+    if node_id:
+        q = q.where(HostOutage.node_id == node_id)
+    if since:
+        q = q.where((HostOutage.ended_at.is_(None)) | (HostOutage.ended_at >= since))
+    with _db.session() as s:
+        rows = s.scalars(q.limit(min(limit, 5000))).all()
+        return {"outages": [{"node_id": o.node_id, "started_at": o.started_at, "ended_at": o.ended_at, "rented": o.rented, "reason": o.reason} for o in rows]}
 
 
 @router.get("/v1/catalog")

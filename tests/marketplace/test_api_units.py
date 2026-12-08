@@ -1062,3 +1062,138 @@ async def test_a_host_that_registers_other_gpus_retires_the_node_it_registered_b
     with app.state.db.session() as s:
         assert s.get(Node, before.node_id).status == "registered" and s.get(Node, after.node_id).status == "retired"
     assert hosts.session_for(after.node_id) is None and hosts.session_for(before.node_id) is sess
+
+
+def _rented_node(app, c, host, gpu_prefix, hotkey, now):
+    """A qualified node with a tenant on it for the last 30 minutes. Returns (node_id, instance_id, iso)."""
+    import datetime as dt
+
+    from racksdock_platform.marketplace.models import User
+
+    iso = lambda t: t.replace(microsecond=0).isoformat().replace("+00:00", "Z")  # noqa: E731
+    rec, r = register_node(c, app.state.chain, host, [f"sha256:{gpu_prefix}{i:063x}" for i in range(8)], hotkey=hotkey)
+    assert r.status_code == 201, r.text
+    with app.state.db.session() as s:
+        node = s.get(Node, rec.node_id)
+        node.status, node.host_connected, node.needs_readiness, node.perf, node.qualification = "qualified", True, False, 1.0, {"outcome": "pass"}
+        node.last_heartbeat_at = iso(now - dt.timedelta(seconds=10))
+        u = s.scalar(select(User).where(User.email == "tenant@x.y")) or User(email="tenant@x.y", credits_cents=100000)
+        s.add(u)
+        s.flush()
+        inst = Instance(user_id=u.id, name="rented", node_id=rec.node_id, mode="tenant", os="ubuntu24.04", image_version="v", status="active", tenant_nonce="00" * 32,
+                        user_data="", user_data_hash="h", request={}, hourly_price_cents=6000, active_at=iso(now - dt.timedelta(minutes=30)),
+                        last_metered_at=iso(now))
+        s.add(inst)
+        s.flush()
+        s.add(Lease(instance_id=inst.id, node_id=rec.node_id, tenant_nonce="00" * 32, user_data_hash="h", mode="tenant", is_validator=False, active_at=inst.active_at))
+        return rec.node_id, inst.id, iso
+
+
+def test_a_retired_node_leaves_no_rental_open_and_its_hours_stay_public(app):
+    """A host whose hardware is replaced while a tenant rents the node: that rental cannot continue. It ends at the moment the
+    host was last there, the tenant's server becomes an error and is billed no further, and the two public ledgers still give
+    the hours the node really served although the node's own page is gone."""
+    import datetime as dt
+
+    from racksdock_platform.marketplace.models import HostOutage, Incident
+    from racksdock_platform.marketplace.services.connectivity import sweep
+
+    c = TestClient(app)
+    now = dt.datetime(2026, 10, 22, 4, 30, tzinfo=dt.UTC)
+    host = SigningKey.generate()
+    nid, iid, iso = _rented_node(app, c, host, "d", "5Fspot", now)
+    with app.state.db.session() as s:  # an earlier 5-minute outage inside the rental; the host came back from that one
+        s.add(HostOutage(node_id=nid, started_at=iso(now - dt.timedelta(minutes=20)), ended_at=iso(now - dt.timedelta(minutes=15)), rented=True, affected=[iid], reason="connection dropped"))
+    gone_at = iso(now - dt.timedelta(seconds=200))
+    with app.state.db.session() as s:  # then the host goes away for good: the outage is declared, the tenant's server is degraded
+        s.get(Node, nid).last_heartbeat_at = gone_at
+        assert sweep(s, app.state.settings, now) == [nid] and s.get(Instance, iid).status == "degraded"
+    assert c.get("/v1/leases", params={"node_id": nid}).json()["leases"][0]["released_at"] is None
+
+    new, r = register_node(c, app.state.chain, host, [f"sha256:e{i:063x}" for i in range(8)], hotkey="5Fspot")  # it returns with other GPUs
+    assert r.status_code == 201, r.text
+    with app.state.db.session() as s:
+        inst, lease = s.get(Instance, iid), s.scalar(select(Lease).where(Lease.instance_id == iid))
+        assert s.get(Node, nid).status == "retired" and lease.released_at == gone_at
+        assert inst.status == "error" and "left the network" in inst.status_details and "Billing has stopped" in inst.status_details
+        assert s.scalar(select(Incident).where(Incident.instance_id == iid, Incident.closed_at.is_(None))) is None
+        before = (inst.billed_minutes, inst.degraded_minutes, inst.cost_cents)
+        meter(s, now=now + dt.timedelta(minutes=10))
+        assert (inst.billed_minutes, inst.degraded_minutes, inst.cost_cents) == before
+    # the node's page is gone, its history is not: one lease with its end, and every outage
+    assert c.get(f"/v1/nodes/{nid}/verification").status_code == 404
+    assert nid not in [n["node_id"] for n in c.get("/v1/nodes", params={"include_offline": "true"}).json()["nodes"]]
+    leases = c.get("/v1/leases", params={"node_id": nid}).json()["leases"]
+    assert [(x["instance_id"], x["is_validator"], x["active_at"], x["released_at"]) for x in leases] == [(iid, False, iso(now - dt.timedelta(minutes=30)), gone_at)]
+    assert c.get("/v1/leases", params={"node_id": new.node_id}).json()["leases"] == [] and c.get("/v1/leases", params={"live_only": "true"}).json()["leases"] == []
+    outages = c.get("/v1/outages", params={"node_id": nid}).json()["outages"]
+    assert outages == [
+        {"node_id": nid, "started_at": iso(now - dt.timedelta(minutes=20)), "ended_at": iso(now - dt.timedelta(minutes=15)), "rented": True, "reason": "connection dropped"},
+        {"node_id": nid, "started_at": gone_at, "ended_at": None, "rented": True, "reason": "stale heartbeats"},
+    ]
+    assert c.get("/v1/outages", params={"node_id": new.node_id}).json()["outages"] == []
+    assert [o["started_at"] for o in c.get("/v1/outages", params={"since": iso(now - dt.timedelta(minutes=1))}).json()["outages"]] == [gone_at]  # ended earlier: left out
+    # what anyone can now work out: the lease, minus the outages inside it
+    ts = lambda x: dt.datetime.fromisoformat(x.replace("Z", "+00:00"))  # noqa: E731
+    a0, a1 = ts(leases[0]["active_at"]), ts(leases[0]["released_at"])
+    away = sum(max(0.0, (min(a1, ts(o["ended_at"]) if o["ended_at"] else a1) - max(a0, ts(o["started_at"]))).total_seconds()) for o in outages)
+    assert (a1 - a0).total_seconds() == 1600 and away == 300  # 26 min 40 s leased, 5 min of it offline: 21 min 40 s served
+
+
+def test_retiring_ends_every_kind_of_open_rental(app):
+    """Hardware replaced within the grace period (the tenant's server still reads active, no outage declared), a verify
+    session in flight, and a node an operator sets to retired by hand: none of them leaves a lease open or a server billed."""
+    import datetime as dt
+
+    from racksdock_platform.marketplace.services.connectivity import sweep
+
+    c = TestClient(app)
+    now = dt.datetime(2026, 10, 22, 4, 30, tzinfo=dt.UTC)
+    host = SigningKey.generate()
+    nid, iid, iso = _rented_node(app, c, host, "f", "5Fquick", now)
+    _, r = register_node(c, app.state.chain, host, [f"sha256:1{i:063x}" for i in range(8)], hotkey="5Fquick")
+    assert r.status_code == 201, r.text
+    with app.state.db.session() as s:
+        node, lease, inst = s.get(Node, nid), s.scalar(select(Lease).where(Lease.instance_id == iid)), s.get(Instance, iid)
+        assert node.status == "retired" and node.offline_since
+        assert lease.released_at == node.offline_since and inst.status == "error"  # no earlier sign of trouble: it ends at the retirement
+        before = inst.billed_minutes
+        meter(s, now=now + dt.timedelta(hours=1))
+        assert inst.billed_minutes == before
+
+    # a node under verification: the verifier's session is a lease too
+    vhost = SigningKey.generate()
+    vrec, r = register_node(c, app.state.chain, vhost, [f"sha256:3{i:063x}" for i in range(8)], hotkey="5Fverify")
+    assert r.status_code == 201, r.text
+    with app.state.db.session() as s:
+        s.add(Instance(id="inst_verify", user_id=None, name="v", node_id=vrec.node_id, mode="verify", os="verify", image_version="verify_v1", status="pending",
+                       tenant_nonce="11" * 32, user_data="", user_data_hash="h", request={}))
+        s.add(Lease(instance_id="inst_verify", node_id=vrec.node_id, tenant_nonce="11" * 32, user_data_hash="h", mode="verify", is_validator=True))
+    _, r = register_node(c, app.state.chain, vhost, [f"sha256:4{i:063x}" for i in range(8)], hotkey="5Fverify")
+    assert r.status_code == 201, r.text
+    with app.state.db.session() as s:
+        lease = s.scalar(select(Lease).where(Lease.instance_id == "inst_verify"))
+        assert s.get(Node, vrec.node_id).status == "retired" and lease.released_at and s.get(Instance, "inst_verify").status == "error"
+
+    # a server its tenant was already deleting: nothing is left to confirm the teardown, so it is simply deleted
+    dhost = SigningKey.generate()
+    dnid, diid, _ = _rented_node(app, c, dhost, "5", "5Fdeleting", now)
+    with app.state.db.session() as s:
+        s.get(Instance, diid).status = "deleting"
+    _, r = register_node(c, app.state.chain, dhost, [f"sha256:6{i:063x}" for i in range(8)], hotkey="5Fdeleting")
+    assert r.status_code == 201, r.text
+    with app.state.db.session() as s:
+        inst = s.get(Instance, diid)
+        assert (inst.status, bool(inst.deleted_at)) == ("deleted", True) and s.scalar(select(Lease).where(Lease.instance_id == diid)).released_at
+
+    # set to retired by hand, with a tenant on it: the next sweep ends the rental; a lease never ends before it began
+    nid2, iid2, _ = _rented_node(app, c, SigningKey.generate(), "2", "5Fhand", now)
+    with app.state.db.session() as s:
+        node = s.get(Node, nid2)
+        node.status, node.host_connected, node.offline_since = "retired", False, iso(now - dt.timedelta(hours=2))  # a time before the rental began
+    with app.state.db.session() as s:
+        assert sweep(s, app.state.settings, now) == []
+        lease = s.scalar(select(Lease).where(Lease.instance_id == iid2))
+        assert lease.released_at == lease.active_at == iso(now - dt.timedelta(minutes=30)) and s.get(Instance, iid2).status == "error"
+        assert sweep(s, app.state.settings, now) == [] and s.get(Instance, iid2).status_details.startswith("this server's node left the network")
+    assert c.get("/v1/leases", params={"live_only": "true"}).json()["leases"] == []

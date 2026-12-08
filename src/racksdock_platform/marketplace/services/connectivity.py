@@ -66,6 +66,39 @@ def declare_online(s, node: Node, settings) -> None:
     node.offline_since = None
 
 
+def end_rentals_of_retired(s, node: Node) -> list[str]:
+    """A retired node has left the network: nothing on it can come back, so nothing may stay open on it. Every lease still
+    open ends at the moment the host was last there (the lease ledger then gives the hours the node really served), and the
+    instance, a tenant's or the verifier's, becomes an error with the reason, which also stops its billing. Idempotent; returns
+    the instance ids it ended."""
+    now = now_iso()
+    gone_at = node.offline_since or now
+    ended = []
+    for lease in s.scalars(select(Lease).where(Lease.node_id == node.node_id, Lease.released_at.is_(None))).all():
+        began = lease.active_at or lease.created_at
+        lease.released_at = gone_at if _ts(gone_at) >= _ts(began) else began  # a lease does not end before it began
+        inst = s.get(Instance, lease.instance_id)
+        if inst is not None and inst.status == "deleting":  # the tenant had already asked for it: no host is left to confirm the teardown
+            inst.status, inst.deleted_at, inst.status_details = "deleted", now, "deleted; its node left the network before the host confirmed"
+        elif inst is not None and inst.status not in ("deleted", "error"):
+            inst.status = "error"
+            inst.status_details = f"this server's node left the network (host last seen {gone_at}), so the server no longer exists. Billing has stopped."
+        for inc in s.scalars(select(Incident).where(Incident.instance_id == lease.instance_id, Incident.closed_at.is_(None))).all():
+            inc.closed_at = now
+        ended.append(lease.instance_id)
+    if ended:
+        log.warning("node %s retired with %d open rental(s): ended at %s", node.node_id[:16], len(ended), gone_at)
+    return ended
+
+
+def retire(s, node: Node) -> list[str]:
+    """The node leaves the network for good: no listing, no page, no host to command, and no rental left open on it."""
+    node.status = "retired"
+    node.host_connected = False
+    node.offline_since = node.offline_since or now_iso()
+    return end_rentals_of_retired(s, node)
+
+
 def recover_or_lose(s, node: Node, instance_id: str | None, vm_state: str | None, release_lease) -> None:
     """With the host back, a degraded (host offline) tenant instance either still runs on it -> active again, or is gone -> error."""
     for inst in s.scalars(select(Instance).where(Instance.node_id == node.node_id, Instance.status == "degraded")).all():
@@ -94,6 +127,7 @@ def sweep(s, settings, now: dt.datetime | None = None, connected: set[str] | Non
     declared = []
     for node in s.scalars(select(Node)).all():
         if node.status == "retired":
+            end_rentals_of_retired(s, node)  # also a node an operator set to retired by hand
             continue  # it has left the network: nothing to wait for, no outage to record
         stale = bool(node.last_heartbeat_at) and (now - _ts(node.last_heartbeat_at)).total_seconds() > settings.host_offline_after_s
         if stale and connected is not None and node.node_id in connected:
