@@ -69,25 +69,28 @@ def declare_online(s, node: Node, settings) -> None:
 def end_rentals_of_retired(s, node: Node) -> list[str]:
     """A retired node has left the network: nothing on it can come back, so nothing may stay open on it. Every lease still
     open ends at the moment the host was last there (the lease ledger then gives the hours the node really served), and the
-    instance, a tenant's or the verifier's, becomes an error with the reason, which also stops its billing. Idempotent; returns
-    the instance ids it ended."""
+    instance, a tenant's or the verifier's, becomes an error with the reason, which also stops its billing. A server its
+    tenant had already asked to delete was given back at that request: its lease ends there when that came first, and it
+    is simply deleted. Idempotent; returns the instance ids it ended."""
     now = now_iso()
     gone_at = node.offline_since or now
     ended = []
     for lease in s.scalars(select(Lease).where(Lease.node_id == node.node_id, Lease.released_at.is_(None))).all():
         began = lease.active_at or lease.created_at
-        lease.released_at = gone_at if _ts(gone_at) >= _ts(began) else began  # a lease does not end before it began
         inst = s.get(Instance, lease.instance_id)
+        end = gone_at
         if inst is not None and inst.status == "deleting":  # the tenant had already asked for it: no host is left to confirm the teardown
+            if inst.deleting_at and _ts(inst.deleting_at) < _ts(end):
+                end = inst.deleting_at  # the rental stopped when the tenant gave the server back, not when the node left
             inst.status, inst.deleted_at, inst.status_details = "deleted", now, "deleted; its node left the network before the host confirmed"
         elif inst is not None and inst.status not in ("deleted", "error"):
             inst.status = "error"
             inst.status_details = f"this server's node left the network (host last seen {gone_at}), so the server no longer exists. Billing has stopped."
+        lease.released_at = end if _ts(end) >= _ts(began) else began  # a lease does not end before it began
         for inc in s.scalars(select(Incident).where(Incident.instance_id == lease.instance_id, Incident.closed_at.is_(None))).all():
             inc.closed_at = now
         ended.append(lease.instance_id)
-    if ended:
-        log.warning("node %s retired with %d open rental(s): ended at %s", node.node_id[:16], len(ended), gone_at)
+        log.warning("node %s retired with a rental open (%s): ended at %s", node.node_id[:16], lease.instance_id, lease.released_at)
     return ended
 
 

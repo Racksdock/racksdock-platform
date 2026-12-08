@@ -1175,16 +1175,30 @@ def test_retiring_ends_every_kind_of_open_rental(app):
         lease = s.scalar(select(Lease).where(Lease.instance_id == "inst_verify"))
         assert s.get(Node, vrec.node_id).status == "retired" and lease.released_at and s.get(Instance, "inst_verify").status == "error"
 
-    # a server its tenant was already deleting: nothing is left to confirm the teardown, so it is simply deleted
+    # a server its tenant was already deleting: nothing is left to confirm the teardown, so it is simply deleted, and the
+    # rental ended when the tenant gave the server back (20 minutes ago), not when the node left
     dhost = SigningKey.generate()
     dnid, diid, _ = _rented_node(app, c, dhost, "5", "5Fdeleting", now)
     with app.state.db.session() as s:
-        s.get(Instance, diid).status = "deleting"
+        inst = s.get(Instance, diid)
+        inst.status, inst.deleting_at = "deleting", iso(now - dt.timedelta(minutes=20))
     _, r = register_node(c, app.state.chain, dhost, [f"sha256:6{i:063x}" for i in range(8)], hotkey="5Fdeleting")
     assert r.status_code == 201, r.text
     with app.state.db.session() as s:
         inst = s.get(Instance, diid)
-        assert (inst.status, bool(inst.deleted_at)) == ("deleted", True) and s.scalar(select(Lease).where(Lease.instance_id == diid)).released_at
+        assert (inst.status, bool(inst.deleted_at)) == ("deleted", True)
+        assert s.scalar(select(Lease).where(Lease.instance_id == diid)).released_at == iso(now - dt.timedelta(minutes=20))
+
+    # the same, but the host was already gone when the tenant asked: the rental ended with the host
+    nid3, iid3, _ = _rented_node(app, c, SigningKey.generate(), "7", "5Fgonefirst", now)
+    with app.state.db.session() as s:
+        inst, node = s.get(Instance, iid3), s.get(Node, nid3)
+        inst.status, inst.deleting_at = "deleting", iso(now - dt.timedelta(minutes=10))
+        node.status, node.host_connected, node.offline_since = "retired", False, iso(now - dt.timedelta(minutes=25))
+    with app.state.db.session() as s:
+        assert sweep(s, app.state.settings, now) == []
+        assert s.scalar(select(Lease).where(Lease.instance_id == iid3)).released_at == iso(now - dt.timedelta(minutes=25))
+        assert s.get(Instance, iid3).status == "deleted"
 
     # set to retired by hand, with a tenant on it: the next sweep ends the rental; a lease never ends before it began
     nid2, iid2, _ = _rented_node(app, c, SigningKey.generate(), "2", "5Fhand", now)
