@@ -1245,12 +1245,40 @@ def test_revenue_is_the_rented_hours_of_the_public_ledgers_times_the_price(app):
     assert (today["rentals"], today["rented_seconds"], today["rented_hours"], today["revenue_cents"]) == (2, 8.5 * 3600, 8.5, 42500)
     assert [(n["node_id"], n["rentals"], n["rented_hours"], n["revenue_cents"]) for n in today["nodes"]] == [("sha256:x", 1, 5.5, 27500), ("sha256:y", 1, 3.0, 15000)]
     assert same_day == today  # one figure per day
+    assert [(d["date"], d["rented_hours"], d["revenue_cents"]) for d in today["days"]] == [("2026-10-22", 5.5, 27500), ("2026-10-23", 0.0, 0), ("2026-10-24", 3.0, 15000)]
+    assert [d["rented_seconds"] for d in tomorrow["days"]] == [19800, 0, 10800, 3600]  # a new day at the end; the days before it stay as they were
     assert (tomorrow["as_of"], tomorrow["rentals"], tomorrow["rented_hours"], tomorrow["revenue_cents"]) == ("2026-10-26T00:00:00Z", 3, 9.5, 47500)
 
     r = TestClient(app).get("/v1/revenue")  # public, no session; here every lease above is in the past
     assert r.status_code == 200 and r.json()["as_of"].endswith("T00:00:00Z")
     assert (r.json()["rentals"], r.json()["rented_hours"], r.json()["revenue_cents"]) == (3, 9.5, 47500)
     assert set(r.json()["nodes"][0]) == {"node_id", "rentals", "rented_seconds", "rented_hours", "revenue_cents"}
+    assert set(r.json()["days"][0]) == {"date", "rented_seconds", "rented_hours", "revenue_cents"} and r.json()["days"][0]["date"] == "2026-10-22"
+
+
+def test_revenue_per_day_splits_a_rental_at_midnight_and_adds_up_to_the_total(app):
+    """A rental that runs over two midnights is counted in three days, the offline hours taken out of the day they fell in.
+    The days add up to the total, and so do the nodes. With no rental at all there are no days."""
+    import datetime as dt
+
+    from racksdock_platform.marketplace.models import HostOutage
+    from racksdock_platform.marketplace.services.revenue import rental_revenue
+
+    now = dt.datetime(2026, 11, 10, 12, 0, tzinfo=dt.UTC)
+    with app.state.db.session() as s:
+        empty = rental_revenue(s, 5000, now=now)
+        assert (empty["rentals"], empty["rented_seconds"], empty["revenue_cents"], empty["nodes"], empty["days"]) == (0, 0, 0, [], [])
+        s.add(Node(node_id="sha256:w", miner_hotkey="5F", miner_service_key="aa", registration={}, registration_hash="hw", status="qualified"))
+        s.flush()
+        s.add(Lease(instance_id="inst_w", node_id="sha256:w", tenant_nonce="0", user_data_hash="h", mode="tenant", is_validator=False,
+                    created_at="2026-11-01T21:59:00Z", active_at="2026-11-01T22:00:00Z", released_at="2026-11-03T02:00:00Z"))  # 28 hours over two midnights
+        s.add(HostOutage(node_id="sha256:w", started_at="2026-11-02T00:00:00Z", ended_at="2026-11-02T06:00:00Z", rented=True))  # 6 of them offline, all on Nov 2
+    with app.state.db.session() as s:
+        rev = rental_revenue(s, 5000, now=now)
+    assert [(d["date"], d["rented_hours"]) for d in rev["days"]][:4] == [("2026-11-01", 2.0), ("2026-11-02", 18.0), ("2026-11-03", 2.0), ("2026-11-04", 0.0)]
+    assert (rev["days"][-1]["date"], len(rev["days"])) == ("2026-11-09", 9)  # every day up to the cut, the last full day included
+    assert rev["rented_seconds"] == 22 * 3600 == sum(d["rented_seconds"] for d in rev["days"]) == sum(n["rented_seconds"] for n in rev["nodes"])
+    assert (rev["rented_hours"], rev["revenue_cents"], sum(d["revenue_cents"] for d in rev["days"])) == (22.0, 110000, 110000)
 
 
 def test_two_validators_asking_for_the_same_window_at_once_both_get_their_snapshot(app, monkeypatch):

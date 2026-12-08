@@ -92,8 +92,9 @@ def outages_public(node_id: str | None = None, since: str | None = None, limit: 
 @router.get("/v1/revenue")
 def revenue_public(_db=Depends(db), st=Depends(settings)):
     """Rental revenue so far: the hours tenants rented (the lease ledger minus the outages inside each lease) times the
-    platform's hourly price, in total and per node. It covers everything up to the last midnight UTC (`as_of`), so it changes
-    once a day; anyone can redo the sum from /v1/leases and /v1/outages. No tenant data, no account data."""
+    platform's hourly price, in total, per node and per UTC day since the first rental. It covers everything up to the last
+    midnight UTC (`as_of`), so it changes once a day; anyone can redo the sum from /v1/leases and /v1/outages. No tenant
+    data, no account data."""
     with _db.session() as s:
         return rental_revenue(s, st.default_price_cents)
 
