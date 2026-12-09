@@ -81,7 +81,7 @@ class Node(Base):
     qualified_at: Mapped[str | None] = mapped_column(String, nullable=True)
     qualification: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     perf: Mapped[float] = mapped_column(Float, default=0.0)
-    hourly_price_cents: Mapped[int] = mapped_column(Integer, default=5000)
+    hourly_price_cents: Mapped[int] = mapped_column(Integer, default=4800)
     operator_owned: Mapped[bool] = mapped_column(Boolean, default=False)
     maintenance_until: Mapped[str | None] = mapped_column(String, nullable=True)
     host_connected: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -1251,7 +1251,7 @@ def test_revenue_is_the_rented_hours_of_the_public_ledgers_times_the_price(app):
 
     r = TestClient(app).get("/v1/revenue")  # public, no session; here every lease above is in the past
     assert r.status_code == 200 and r.json()["as_of"].endswith("T00:00:00Z")
-    assert (r.json()["rentals"], r.json()["rented_hours"], r.json()["revenue_cents"]) == (3, 9.5, 47500)
+    assert (r.json()["rentals"], r.json()["rented_hours"], r.json()["hourly_price_cents"], r.json()["revenue_cents"]) == (3, 9.5, 4800, 45600)  # at the platform's own price
     assert set(r.json()["nodes"][0]) == {"node_id", "rentals", "rented_seconds", "rented_hours", "revenue_cents"}
     assert set(r.json()["days"][0]) == {"date", "rented_seconds", "rented_hours", "revenue_cents"} and r.json()["days"][0]["date"] == "2026-10-22"
 

@@ -18,7 +18,7 @@ class Settings:
     netuid: int = 1
     catalog_path: Path | None = None
     catalog_store: Path = Path("/var/lib/racksdock/catalog")  # served at /catalog/<release>/...; /catalog/current is the published release
-    default_price_cents: int = 5000
+    default_price_cents: int = 4800  # the fixed hourly price of a server, in cents ($48)
     pending_provider_limit_s: int = 600
     pending_limit_s: int = 600
     host_offline_after_s: int = 90  # dropped socket / stale heartbeats longer than this = outage (3 missed 30 s heartbeats)
@@ -70,7 +70,7 @@ class Settings:
             netuid=int(e("RACKSDOCK_NETUID", "1")),
             catalog_path=Path(e("RACKSDOCK_CATALOG_MANIFEST")) if e("RACKSDOCK_CATALOG_MANIFEST") else None,
             catalog_store=Path(e("RACKSDOCK_CATALOG_STORE", "/var/lib/racksdock/catalog")),
-            default_price_cents=int(e("RACKSDOCK_PRICE_CENTS", "5000")),
+            default_price_cents=int(e("RACKSDOCK_PRICE_CENTS", "4800")),
             admin_token=e("RACKSDOCK_ADMIN_TOKEN") or secrets.token_urlsafe(32),
             secret=e("RACKSDOCK_SECRET") or secrets.token_urlsafe(32),
             platform_key_path=Path(e("RACKSDOCK_PLATFORM_KEY", "/etc/racksdock/platform.key")),
