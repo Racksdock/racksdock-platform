@@ -9,8 +9,10 @@ from racksdock_subnet.verifier.config import TrustConfig
 
 from racksdock_platform.marketplace.app import create_app
 from racksdock_platform.marketplace.config import Settings
+from racksdock_platform.marketplace.models import Deposit, Setting
 from racksdock_platform.marketplace.services.payments import nowpayments
 from racksdock_platform.marketplace.services.payments.rates import Rates
+from racksdock_platform.marketplace.services.payments.tao import MemoryTao, TaoWatcher, Transfer
 
 sp_core = pytest.importorskip("bittensor.sp_core", reason="TAO payments need the bittensor SDK (pip install 'racksdock-platform[tao]')")
 TREASURY = "5FYPgyWUYd5ucaaYYaeFUKtKc7oHanSBXC59mAGQoaM9Rdbv"
@@ -70,6 +72,19 @@ def test_free_credits_default_is_off_on_mainnet_only():
     assert Settings(chain_kind="subtensor", chain_network="test").free_credits_enabled
     assert not Settings(chain_kind="subtensor", chain_network="finney").free_credits_enabled
     assert Settings(chain_kind="subtensor", chain_network="finney", free_credits=True).free_credits_enabled
+    assert not Settings(chain_kind="subtensor", chain_network="test", tao_network="finney").free_credits_enabled  # real TAO is taken: nothing is free
+
+
+def test_tao_payments_can_be_read_from_another_chain_than_the_subnet(tmp_path):
+    assert Settings(chain_network="test").payment_network == "test"
+    st = Settings(db_url=f"sqlite:///{tmp_path}/p.db", base_url="http://test", chain_kind="mock", chain_file=tmp_path / "chain.json", platform_key_path=tmp_path / "platform.key", trust=TrustConfig(),
+                  chain_network="test", tao_network="finney", tao_treasury=TREASURY, tao_usd=250.0, free_credits=False)
+    assert st.payment_network == "finney"
+    c = TestClient(create_app(st, background=False))
+    assert c.get("/v1/billing/methods").json()["tao"]["network"] == "finney"
+    assert c.get("/ui/config").json()["chain_network"] == "test"  # the subnet stays where it is
+    h, _ = signup(c)
+    assert c.post("/v1/billing/deposits", json={"method": "tao", "cents": 5000}, headers=h).json()["network"] == "finney"
 
 
 # ---- linking wallets -----------------------------------------------------------------------------------------------------------
@@ -108,7 +123,7 @@ def test_tao_intent_then_transfer_credits_at_the_rate(client, pay_app):
     tao.chain.add_transfer(101, kp.ss58_address, TREASURY, 2_000_000_000)  # 2 τ
     assert tao.scan_once() == 1  # a fresh database starts at the finalized head: block 101
     got = client.get(f"/v1/billing/deposits/{d['id']}", headers=h).json()
-    assert got["status"] == "credited" and got["cents"] == 50000 and got["amount"] == "2" and got["external_ref"] == "101:0" and got["from_address"] == kp.ss58_address
+    assert got["status"] == "credited" and got["cents"] == 50000 and got["amount"] == "2" and got["external_ref"] == "mock:101:0" and got["from_address"] == kp.ss58_address
     assert client.get("/v1/account", headers=h).json()["credits_cents"] == 50000
     ev = client.get("/v1/billing/usage", headers=h).json()["events"][0]
     assert ev["kind"] == "purchase" and ev["cents"] == 50000 and "2 τ at $250.0" in ev["note"]
@@ -117,7 +132,7 @@ def test_tao_intent_then_transfer_credits_at_the_rate(client, pay_app):
     tao.chain.add_transfer(102, kp.ss58_address, TREASURY, 123_456_789)
     tao.scan_once()
     deps = client.get("/v1/billing/deposits", headers=h).json()["deposits"]
-    second = next(x for x in deps if x["external_ref"] == "102:0")
+    second = next(x for x in deps if x["external_ref"] == "mock:102:0")
     assert [x["status"] for x in deps] == ["credited", "credited"] and second["cents"] == 3086 and second["amount"] == "0.123456789"
 
 
@@ -144,6 +159,50 @@ def test_tao_from_an_unlinked_wallet_waits_and_is_claimed_on_link(client, pay_ap
     assert client.get("/v1/account", headers=h).json()["credits_cents"] == 125000
     st = client.get("/v1/admin/payments", headers=adm).json()
     assert st["tao_last_block"] == 201 and st["tao"]["enabled"]
+
+
+def test_a_change_of_network_starts_at_that_chains_head_and_keeps_its_transfers_apart(client, pay_app):
+    h, uid = signup(client)
+    kp, stranger = keypair(), keypair()
+    link_wallet(client, h, kp)
+    first = pay_app.state.payments.tao
+    first.scan_once()  # the first chain is being read: its bookmark exists
+    first.chain.add_transfer(101, kp.ss58_address, TREASURY, 10**9)
+    first.chain.add_transfer(102, stranger.ss58_address, TREASURY, 10**9)  # stays unmatched on the first chain
+    first.scan_once()
+    assert client.get("/v1/account", headers=h).json()["credits_cents"] == 25000
+
+    other = MemoryTao()
+    other.network = "other"
+    other.add_transfer(40, kp.ss58_address, TREASURY, 10**9)  # history on the other chain: before the watcher first read it
+    other.add_transfer(101, kp.ss58_address, TREASURY, 2 * 10**9)  # same block and event numbers as the transfer on the first chain
+    second = TaoWatcher(first.db, other, TREASURY, first.rates)
+    assert second.scan_once() == 1  # from that chain's head, not from the first chain's bookmark
+    assert client.get("/v1/account", headers=h).json()["credits_cents"] == 75000
+    refs = {d["external_ref"] for d in client.get("/v1/billing/deposits", headers=h).json()["deposits"]}
+    assert refs == {"mock:101:0", "other:101:0"}
+    with first.db.session() as s:
+        assert first.last_block(s) == 102 and second.last_block(s) == 101  # one bookmark per chain
+        assert second.claim(s, "nobody", stranger.ss58_address) == []  # a transfer waiting on one chain is not claimed while another is read
+        assert len(first.claim(s, uid, stranger.ss58_address)) == 1
+
+
+def test_rows_from_before_the_network_setting_are_adopted_once(client, pay_app):
+    h, uid = signup(client)
+    kp = keypair()
+    link_wallet(client, h, kp)
+    tao = pay_app.state.payments.tao
+    with tao.db.session() as s:  # what an older release left behind: no network in the reference or in the bookmark
+        s.add(Deposit(user_id=uid, method="tao", status="credited", external_ref="77:0", from_address=kp.ss58_address, asset="TAO", amount="1"))
+        s.add(Setting(key="tao_last_block", value="77"))
+    tao.adopt_legacy("mock")
+    tao.adopt_legacy("mock")
+    with tao.db.session() as s:
+        assert s.get(Setting, "tao_last_block") is None and tao.last_block(s) == 77
+        assert tao.record(s, Transfer(77, 0, kp.ss58_address, TREASURY, 10**9)) is None  # the same transfer is not credited twice
+    tao.chain.add_transfer(78, kp.ss58_address, TREASURY, 10**9)
+    assert tao.scan_once() == 1  # reading goes on from the adopted bookmark
+    assert sorted(d["external_ref"] for d in client.get("/v1/billing/deposits", headers=h).json()["deposits"]) == ["mock:77:0", "mock:78:0"]
 
 
 def test_tao_waits_for_a_price_and_scans_from_now_on_a_fresh_database(client, pay_app):

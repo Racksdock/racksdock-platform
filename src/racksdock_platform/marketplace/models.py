@@ -281,7 +281,7 @@ class Deposit(Base):
     asset: Mapped[str] = mapped_column(String, default="")  # TAO, or the coin the processor reports
     amount: Mapped[str] = mapped_column(String, default="")  # native amount as a decimal string (TAO: whole tao, 9 decimals)
     rate: Mapped[str] = mapped_column(String, default="")  # USD per unit of `asset` used for the credit
-    external_ref: Mapped[str | None] = mapped_column(String, nullable=True)  # TAO: "<block>:<event index>"; processor: its payment id
+    external_ref: Mapped[str | None] = mapped_column(String, nullable=True)  # TAO: "<network>:<block>:<event index>"; processor: its payment id
     from_address: Mapped[str] = mapped_column(String, default="")
     checkout_url: Mapped[str] = mapped_column(String, default="")
     note: Mapped[str] = mapped_column(String, default="")

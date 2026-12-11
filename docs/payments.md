@@ -9,11 +9,18 @@ native amount, the rate used and the chain or processor reference):
 - **TAO**, sent straight to a treasury coldkey. Install the SDK with `pip install "racksdock-platform[tao]"` and set `RACKSDOCK_TAO_TREASURY=<ss58>`: a wallet you keep cold; the platform
   only reads the chain and never holds a key that can spend. A user links the coldkey they pay from by signing a challenge
   (a browser wallet extension or `btcli wallet sign`), then sends any amount. A watcher thread reads finalized blocks on
-  `RACKSDOCK_CHAIN_NETWORK` and credits each transfer at the TAO price when it is final: the median of CoinGecko, Kraken and
+  the payment network and credits each transfer at the TAO price when it is final: the median of CoinGecko, Kraken and
   Binance, or `RACKSDOCK_TAO_USD=<price>` to pin it on a test network. A transfer from a wallet nobody linked is kept as
   `unmatched` and credited the moment that wallet is linked, or assigned by the operator with
-  `POST /v1/admin/deposits/{id}/assign`. A fresh database starts at the current block; `RACKSDOCK_TAO_START_BLOCK` scans
-  history instead.
+  `POST /v1/admin/deposits/{id}/assign`. A chain that was not read before starts at its current block;
+  `RACKSDOCK_TAO_START_BLOCK` scans history instead.
+
+  The payment network is `RACKSDOCK_CHAIN_NETWORK`, the subnet's chain, unless `RACKSDOCK_TAO_NETWORK` names another:
+  `RACKSDOCK_TAO_NETWORK=finney` takes mainnet TAO while the subnet is still registered on a test network. One network is
+  read at a time. Each deposit's reference starts with its network and the last block read is kept per network, so the
+  setting can be changed and changed back: transfers on the network that is not read give no credits, and free credits
+  are off by default as soon as either network is mainnet. Leave `RACKSDOCK_TAO_USD` unset on mainnet, and give mainnet
+  its own treasury: a coldkey whose seed never touched this server.
 - **Other coins** through NOWPayments' hosted checkout. Set `RACKSDOCK_NOWPAYMENTS_API_KEY` and
   `RACKSDOCK_NOWPAYMENTS_IPN_SECRET` from its dashboard (Settings > Payments > IPN), and `RACKSDOCK_NOWPAYMENTS_SANDBOX=1`
   to use its sandbox. Its IPN calls `{RACKSDOCK_BASE_URL}/v1/billing/webhooks/nowpayments`, or `RACKSDOCK_NOWPAYMENTS_IPN_URL`

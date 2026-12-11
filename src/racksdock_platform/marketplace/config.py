@@ -37,6 +37,7 @@ class Settings:
     trust: TrustConfig = field(default_factory=TrustConfig.from_env)
     # payments (services/payments): TAO straight to a treasury coldkey, other coins through NOWPayments, free credits off mainnet
     tao_treasury: str = ""  # SS58 coldkey that receives TAO; empty = TAO payments off
+    tao_network: str = ""  # chain the TAO payments are read from; empty = the subnet's chain (chain_network). "finney" takes mainnet TAO while the subnet runs on a test network
     tao_usd: float | None = None  # pin the TAO/USD rate (testnet, where test TAO has no price); None = live median of public quotes
     tao_start_block: int | None = None  # first block to scan for transfers on a fresh database; None = from now
     nowpayments_api_key: str = ""
@@ -79,7 +80,7 @@ class Settings:
             geoip_db=Path(e("RACKSDOCK_GEOIP_DB", "/var/lib/racksdock/GeoLite2-City.mmdb")), geoip_http=e("RACKSDOCK_GEOIP_HTTP", "1") == "1",
             min_validator_stake=float(e("RACKSDOCK_MIN_VALIDATOR_STAKE", "0")),
             trust=TrustConfig.from_env(),
-            tao_treasury=e("RACKSDOCK_TAO_TREASURY", "").strip(),
+            tao_treasury=e("RACKSDOCK_TAO_TREASURY", "").strip(), tao_network=e("RACKSDOCK_TAO_NETWORK", "").strip(),
             tao_usd=float(e("RACKSDOCK_TAO_USD")) if e("RACKSDOCK_TAO_USD") else None,
             tao_start_block=int(e("RACKSDOCK_TAO_START_BLOCK")) if e("RACKSDOCK_TAO_START_BLOCK") else None,
             nowpayments_api_key=e("RACKSDOCK_NOWPAYMENTS_API_KEY", ""), nowpayments_ipn_secret=e("RACKSDOCK_NOWPAYMENTS_IPN_SECRET", ""),
@@ -95,6 +96,12 @@ class Settings:
         )
 
     @property
+    def payment_network(self) -> str:
+        """The chain TAO payments arrive on."""
+        return self.tao_network or self.chain_network
+
+    @property
     def free_credits_enabled(self) -> bool:
-        """Free, instant credits (the development stub): on by default everywhere except mainnet."""
-        return self.free_credits if self.free_credits is not None else not (self.chain_kind != "mock" and self.chain_network == "finney")
+        """Free, instant credits (the development stub): on by default, except where the subnet or the TAO payments are on mainnet."""
+        mainnet = self.chain_kind != "mock" and "finney" in (self.chain_network, self.payment_network)
+        return self.free_credits if self.free_credits is not None else not mainnet

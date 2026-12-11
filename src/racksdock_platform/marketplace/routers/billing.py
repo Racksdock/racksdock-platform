@@ -82,7 +82,7 @@ def create_deposit(body: NewDeposit, request: Request, user: User = Depends(requ
                           note=f"send {format(amount, 'f')} τ to the treasury")
             s.add(dep)
             s.flush()
-            return {**dep.as_dict(), "address": pay.settings.tao_treasury, "network": pay.settings.chain_network}
+            return {**dep.as_dict(), "address": pay.settings.tao_treasury, "network": pay.settings.payment_network}
         if not pay.processor.enabled:
             raise HTTPException(403, "card and crypto checkout are not enabled")
         dep = Deposit(user_id=user.id, method="crypto", cents_requested=body.cents, note="checkout opened")

@@ -3,7 +3,11 @@
 The treasury is any coldkey the operator keeps cold; the platform never holds a key that can spend. A `TaoChain` gives the
 finalized head and the Balances.Transfer events of a block (SubtensorTao over the bittensor SDK; MemoryTao for tests).
 `TaoWatcher.scan_once` walks new blocks, records every transfer to the treasury and credits those whose sender a user
-linked; a transfer from an unknown wallet is kept as `unmatched` and credited the moment that wallet is linked."""
+linked; a transfer from an unknown wallet is kept as `unmatched` and credited the moment that wallet is linked.
+
+The watcher reads one chain (the settings' payment network). A deposit's reference is `<network>:<block>:<event>` and the
+last block read is kept per network, so a change of network starts at the new chain's head and never mistakes a transfer
+on one chain for a transfer on another."""
 from __future__ import annotations
 
 import logging
@@ -21,7 +25,7 @@ from .rates import Rates
 log = logging.getLogger("racksdock.payments.tao")
 
 ENDPOINT_NETWORKS = {"finney": "finney", "test": "test", "local": "local"}
-LAST_BLOCK_KEY = "tao_last_block"
+LAST_BLOCK_KEY = "tao_last_block"  # the Setting is "tao_last_block:<network>"
 MAX_BLOCKS_PER_SCAN = 300
 
 
@@ -36,6 +40,11 @@ class Transfer:
     @property
     def ref(self) -> str:
         return f"{self.block}:{self.index}"
+
+
+def block_of(ref: str) -> str:
+    """The block number in a deposit reference `<network>:<block>:<event>`."""
+    return ref.split(":")[-2]
 
 
 class TaoChain(Protocol):
@@ -111,25 +120,47 @@ class MemoryTao:
 class TaoWatcher:
     def __init__(self, db, chain: TaoChain, treasury: str, rates: Rates, start_block: int | None = None, interval_s: float = 12.0):
         self.db, self.chain, self.treasury, self.rates, self.start_block, self.interval_s = db, chain, treasury, rates, start_block, interval_s
+        self.network = chain.network
+        self.last_block_key = f"{LAST_BLOCK_KEY}:{self.network}"
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+
+    def ref(self, t: Transfer) -> str:
+        return f"{self.network}:{t.ref}"
+
+    def last_block(self, s) -> int | None:
+        row = s.get(Setting, self.last_block_key)
+        return int(row.value) if row else None
+
+    def adopt_legacy(self, network: str) -> None:
+        """Rows written before the payment network could be chosen carry no network: a reference `<block>:<event>` and one
+        bookmark `tao_last_block`. They belong to `network`, the subnet's chain, the only one read then. Done once."""
+        with self.db.session() as s:
+            for dep in s.scalars(select(Deposit).where(Deposit.method == "tao", Deposit.external_ref.is_not(None))).all():
+                if dep.external_ref.count(":") == 1:
+                    dep.external_ref = f"{network}:{dep.external_ref}"
+            old = s.get(Setting, LAST_BLOCK_KEY)
+            if old is not None:
+                if s.get(Setting, f"{LAST_BLOCK_KEY}:{network}") is None:
+                    s.add(Setting(key=f"{LAST_BLOCK_KEY}:{network}", value=old.value))
+                s.delete(old)
 
     # ---- one pass ---------------------------------------------------------------------------------------------------------
     def scan_once(self) -> int:
         """Record and credit transfers in the finalized blocks not seen yet. Returns the number of blocks scanned."""
         head = self.chain.finalized_block()
         with self.db.session() as s:
-            row = s.get(Setting, LAST_BLOCK_KEY)
-            last = int(row.value) if row else (self.start_block if self.start_block else head) - 1  # a fresh database starts at the current head
+            row = s.get(Setting, self.last_block_key)
+            last = int(row.value) if row else (self.start_block if self.start_block else head) - 1  # a chain not read before starts at its current head
         scanned = 0
         for block in range(last + 1, min(head, last + MAX_BLOCKS_PER_SCAN) + 1):
             transfers = [t for t in self.chain.transfers(block) if t.recipient == self.treasury]
             with self.db.session() as s:
                 for t in transfers:
                     self.record(s, t)
-                row = s.get(Setting, LAST_BLOCK_KEY)
+                row = s.get(Setting, self.last_block_key)
                 if row is None:
-                    s.add(Setting(key=LAST_BLOCK_KEY, value=str(block)))
+                    s.add(Setting(key=self.last_block_key, value=str(block)))
                 else:
                     row.value = str(block)
             scanned += 1
@@ -139,7 +170,8 @@ class TaoWatcher:
         return scanned
 
     def record(self, s, t: Transfer) -> Deposit | None:
-        if s.scalar(select(Deposit).where(Deposit.method == "tao", Deposit.external_ref == t.ref)) is not None:
+        ref = self.ref(t)
+        if s.scalar(select(Deposit).where(Deposit.method == "tao", Deposit.external_ref == ref)) is not None:
             return None  # seen already (a rescan after a restart)
         wallet = s.get(LinkedWallet, t.sender)
         dep = None
@@ -149,14 +181,14 @@ class TaoWatcher:
         if dep is None:
             dep = Deposit(user_id=wallet.user_id if wallet else None, method="tao")
             s.add(dep)
-        dep.external_ref, dep.from_address, dep.asset, dep.amount = t.ref, t.sender, "TAO", ledger.tao_str(t.rao)
+        dep.external_ref, dep.from_address, dep.asset, dep.amount = ref, t.sender, "TAO", ledger.tao_str(t.rao)
         dep.status = "confirming" if wallet else "unmatched"
         dep.note = f"{dep.amount} τ received in block {t.block}" + ("" if wallet else " from a wallet that is not linked to any account")
         dep.updated_at = now_iso()
         s.flush()
         if wallet is not None:
             self.settle(s, dep)
-        log.info("tao transfer %s: %s τ from %s -> %s", t.ref, dep.amount, t.sender, dep.status)
+        log.info("tao transfer %s: %s τ from %s -> %s", ref, dep.amount, t.sender, dep.status)
         return dep
 
     def settle(self, s, dep: Deposit) -> bool:
@@ -166,7 +198,7 @@ class TaoWatcher:
             return False
         rao = int(Decimal(dep.amount) * ledger.RAO)
         dep.rate = str(rate)
-        ledger.credit(s, dep, ledger.cents_for_rao(rao, rate), f"{dep.amount} τ at ${rate} / τ (block {dep.external_ref.split(':')[0]})")
+        ledger.credit(s, dep, ledger.cents_for_rao(rao, rate), f"{dep.amount} τ at ${rate} / τ (block {block_of(dep.external_ref)})")
         return True
 
     def settle_waiting(self, s) -> int:
@@ -176,11 +208,12 @@ class TaoWatcher:
         return n
 
     def claim(self, s, user_id: str, address: str) -> list[Deposit]:
-        """Transfers from `address` that arrived before it was linked now belong to `user_id`."""
+        """Transfers from `address` that arrived on this chain before it was linked now belong to `user_id`."""
         out = []
-        for dep in s.scalars(select(Deposit).where(Deposit.method == "tao", Deposit.status == "unmatched", Deposit.from_address == address)).all():
+        for dep in s.scalars(select(Deposit).where(Deposit.method == "tao", Deposit.status == "unmatched", Deposit.from_address == address,
+                                                   Deposit.external_ref.startswith(f"{self.network}:", autoescape=True))).all():
             dep.user_id, dep.status, dep.updated_at = user_id, "confirming", now_iso()
-            dep.note = f"{dep.amount} τ received in block {dep.external_ref.split(':')[0]}"
+            dep.note = f"{dep.amount} τ received in block {block_of(dep.external_ref)}"
             self.settle(s, dep)
             out.append(dep)
         return out

@@ -7,7 +7,7 @@ from sqlalchemy import select
 from ..models import Deposit, Node, Setting, User
 from ..services.auth import new_api_key, require_admin
 from ..services.payments import Payments
-from ..services.payments.tao import LAST_BLOCK_KEY
+from ..services.payments.tao import block_of
 from .deps import db
 
 router = APIRouter(prefix="/v1/admin", tags=["admin"], dependencies=[Depends(require_admin)])
@@ -108,7 +108,7 @@ def assign_deposit(deposit_id: str, body: AssignBody, request: Request, _db=Depe
         if s.get(User, body.user_id) is None:
             raise HTTPException(404, "user not found")
         d.user_id, d.status = body.user_id, "confirming"
-        d.note = f"{d.amount} τ received in block {d.external_ref.split(':')[0]} (assigned by the operator)"
+        d.note = f"{d.amount} τ received in block {block_of(d.external_ref)} (assigned by the operator)"
         pay.tao.settle(s, d)
         return {**d.as_dict(), "user_id": d.user_id}
 
@@ -117,5 +117,5 @@ def assign_deposit(deposit_id: str, body: AssignBody, request: Request, _db=Depe
 def payments_status(request: Request, _db=Depends(db)):
     pay: Payments = request.app.state.payments
     with _db.session() as s:
-        last = s.get(Setting, LAST_BLOCK_KEY)
-    return {**pay.methods(), "tao_last_block": int(last.value) if last else None, "processor_sandbox": pay.settings.nowpayments_sandbox}
+        last = pay.tao.last_block(s) if pay.tao else None
+    return {**pay.methods(), "tao_last_block": last, "processor_sandbox": pay.settings.nowpayments_sandbox}

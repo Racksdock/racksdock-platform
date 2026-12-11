@@ -30,15 +30,17 @@ class Payments:
         if settings.tao_treasury and importlib.util.find_spec("bittensor") is None:
             log.error("RACKSDOCK_TAO_TREASURY is set but TAO payments stay off: %s", SDK_HINT)
         elif settings.tao_treasury:
-            chain = MemoryTao() if settings.chain_kind == "mock" else SubtensorTao(settings.chain_network)
+            mock = settings.chain_kind == "mock"
+            chain = MemoryTao() if mock else SubtensorTao(settings.payment_network)
             self.tao = TaoWatcher(db, chain, settings.tao_treasury, self.rates, settings.tao_start_block)
+            self.tao.adopt_legacy(chain.network if mock else settings.chain_network)
 
     def methods(self) -> dict:
         """What the billing page offers."""
         st = self.settings
         rate = self.rates.tao_usd() if self.tao else None
         return {"min_cents": st.min_deposit_cents, "credit_cutoff_cents": st.credit_cutoff_cents,
-                "tao": {"enabled": self.tao is not None, "treasury": st.tao_treasury, "network": st.chain_network if self.tao else "",
+                "tao": {"enabled": self.tao is not None, "treasury": st.tao_treasury, "network": st.payment_network if self.tao else "",
                         "rate_usd": str(rate) if rate is not None else None},
                 "crypto": {"enabled": self.processor.enabled, "provider": "NOWPayments"},
                 "free": {"enabled": st.free_credits_enabled}}
