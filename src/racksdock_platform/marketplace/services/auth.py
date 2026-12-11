@@ -74,6 +74,14 @@ def require_user(request: Request, x_api_key: str | None = Header(default=None))
         return user
 
 
+def optional_user(request: Request, x_api_key: str | None = Header(default=None)) -> User | None:
+    """The signed-in account, or None: for public routes that answer a little more to an account."""
+    try:
+        return require_user(request, x_api_key)
+    except HTTPException:
+        return None
+
+
 def require_role(*roles: str):
     def dep(user: User = Depends(require_user)) -> User:
         if user.role not in roles and user.role != "admin":

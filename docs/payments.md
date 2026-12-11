@@ -3,7 +3,7 @@
 How credits are added to an account. Settings are environment variables of `racksdock-marketplace`.
 
 Credits are US dollar cents on the account; running instances are metered per minute against them (`services/billing.py`).
-Three ways to add credits (`services/payments/`, routes under `/v1/billing`, all written to the `deposits` table with the
+Four ways to add credits (`services/payments/`, routes under `/v1/billing`, all written to the `deposits` table with the
 native amount, the rate used and the chain or processor reference):
 
 - **TAO**, sent straight to a treasury coldkey. Install the SDK with `pip install "racksdock-platform[tao]"` and set `RACKSDOCK_TAO_TREASURY=<ss58>`: a wallet you keep cold; the platform
@@ -21,6 +21,14 @@ native amount, the rate used and the chain or processor reference):
   setting can be changed and changed back: transfers on the network that is not read give no credits, and free credits
   are off by default as soon as either network is mainnet. Leave `RACKSDOCK_TAO_USD` unset on mainnet, and give mainnet
   its own treasury: a coldkey whose seed never touched this server.
+- **Cards** through Stripe's hosted Checkout; card numbers never reach the platform. Set `RACKSDOCK_STRIPE_API_KEY` (the secret
+  key, or a restricted key that may write Checkout Sessions) and `RACKSDOCK_STRIPE_WEBHOOK_SECRET`: the signing secret of a
+  webhook endpoint for `{RACKSDOCK_BASE_URL}/v1/billing/webhooks/stripe` that sends `checkout.session.completed`,
+  `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed` and `checkout.session.expired`. The
+  checkout is in US dollars and closes after two hours unpaid. The signature is checked and the Checkout Session is re-read
+  from Stripe's API before anything is credited. A test key (`sk_test_...`) takes test cards, which cost nothing: cards are
+  then open only to the accounts in `RACKSDOCK_STRIPE_TEST_EMAILS` (comma separated), and to nobody while that is empty.
+  A refund or a dispute at Stripe does not change the account's credits.
 - **Other coins** through NOWPayments' hosted checkout. Set `RACKSDOCK_NOWPAYMENTS_API_KEY` and
   `RACKSDOCK_NOWPAYMENTS_IPN_SECRET` from its dashboard (Settings > Payments > IPN), and `RACKSDOCK_NOWPAYMENTS_SANDBOX=1`
   to use its sandbox. Its IPN calls `{RACKSDOCK_BASE_URL}/v1/billing/webhooks/nowpayments`, or `RACKSDOCK_NOWPAYMENTS_IPN_URL`
@@ -30,5 +38,5 @@ native amount, the rate used and the chain or processor reference):
 - **Free credits** (`POST /v1/billing/credits/purchase`, or method `free`): on everywhere except mainnet;
   `RACKSDOCK_FREE_CREDITS=0|1` overrides.
 
-`RACKSDOCK_MIN_DEPOSIT_CENTS` (default 1000) is the minimum for TAO and crypto. `GET /v1/admin/deposits?status=unmatched`
+`RACKSDOCK_MIN_DEPOSIT_CENTS` (default 1000) is the minimum for TAO, cards and crypto. `GET /v1/admin/deposits?status=unmatched`
 lists transfers waiting for an owner and `GET /v1/admin/payments` shows what is enabled and the watcher's last block.

@@ -118,4 +118,5 @@ def payments_status(request: Request, _db=Depends(db)):
     pay: Payments = request.app.state.payments
     with _db.session() as s:
         last = pay.tao.last_block(s) if pay.tao else None
-    return {**pay.methods(), "tao_last_block": last, "processor_sandbox": pay.settings.nowpayments_sandbox}
+    cards = {"card_test_mode": pay.cards.test_mode, "card_test_accounts": len(pay.settings.stripe_test_emails)} if pay.cards.enabled else {}
+    return {**pay.methods(), "tao_last_block": last, "processor_sandbox": pay.settings.nowpayments_sandbox, **cards}

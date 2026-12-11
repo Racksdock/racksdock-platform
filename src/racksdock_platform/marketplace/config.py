@@ -35,7 +35,7 @@ class Settings:
     validator_enroll_enabled: bool = True  # False: no new validator keys at all (operator-run verifier only); existing keys keep working
     min_validator_stake: float = 0.0
     trust: TrustConfig = field(default_factory=TrustConfig.from_env)
-    # payments (services/payments): TAO straight to a treasury coldkey, other coins through NOWPayments, free credits off mainnet
+    # payments (services/payments): TAO straight to a treasury coldkey, cards through Stripe, other coins through NOWPayments, free credits off mainnet
     tao_treasury: str = ""  # SS58 coldkey that receives TAO; empty = TAO payments off
     tao_network: str = ""  # chain the TAO payments are read from; empty = the subnet's chain (chain_network). "finney" takes mainnet TAO while the subnet runs on a test network
     tao_usd: float | None = None  # pin the TAO/USD rate (testnet, where test TAO has no price); None = live median of public quotes
@@ -44,6 +44,9 @@ class Settings:
     nowpayments_ipn_secret: str = ""
     nowpayments_sandbox: bool = False
     nowpayments_ipn_url: str | None = None  # where NOWPayments posts payment updates; default {base_url}/v1/billing/webhooks/nowpayments (an https proxy of it works too)
+    stripe_api_key: str = ""  # cards through Stripe Checkout (services/payments/stripe); on when this and the webhook secret are set
+    stripe_webhook_secret: str = ""  # the signing secret of the Stripe webhook endpoint for {base_url}/v1/billing/webhooks/stripe
+    stripe_test_emails: list[str] = field(default_factory=list)  # with a test key, the only accounts that may pay by card (test cards cost nothing)
     free_credits: bool | None = None  # None = on unless this is mainnet (finney) on a real chain
     min_deposit_cents: int = 1000
     # attempt limits on sign-in and sign-up (services/ratelimit); 0 turns one off
@@ -85,6 +88,8 @@ class Settings:
             tao_start_block=int(e("RACKSDOCK_TAO_START_BLOCK")) if e("RACKSDOCK_TAO_START_BLOCK") else None,
             nowpayments_api_key=e("RACKSDOCK_NOWPAYMENTS_API_KEY", ""), nowpayments_ipn_secret=e("RACKSDOCK_NOWPAYMENTS_IPN_SECRET", ""),
             nowpayments_sandbox=e("RACKSDOCK_NOWPAYMENTS_SANDBOX", "0") == "1", nowpayments_ipn_url=e("RACKSDOCK_NOWPAYMENTS_IPN_URL") or None,
+            stripe_api_key=e("RACKSDOCK_STRIPE_API_KEY", "").strip(), stripe_webhook_secret=e("RACKSDOCK_STRIPE_WEBHOOK_SECRET", "").strip(),
+            stripe_test_emails=[a.strip().lower() for a in e("RACKSDOCK_STRIPE_TEST_EMAILS", "").split(",") if a.strip()],
             free_credits=None if e("RACKSDOCK_FREE_CREDITS") is None else e("RACKSDOCK_FREE_CREDITS") == "1",
             min_deposit_cents=int(e("RACKSDOCK_MIN_DEPOSIT_CENTS", "1000")),
             login_per_address=int(e("RACKSDOCK_LOGIN_PER_ADDRESS", "30")), login_failures_per_account=int(e("RACKSDOCK_LOGIN_FAILURES_PER_ACCOUNT", "5")),

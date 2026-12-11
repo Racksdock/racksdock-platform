@@ -1,6 +1,7 @@
-"""Buying credits: TAO transfers to the treasury (linked wallets, the block watcher), NOWPayments checkouts (webhook + API
-confirmation), free credits off mainnet, and the admin's view of unmatched transfers."""
+"""Buying credits: TAO transfers to the treasury (linked wallets, the block watcher), card checkouts at Stripe and NOWPayments
+checkouts (webhook + API confirmation), free credits off mainnet, and the admin's view of unmatched transfers."""
 import json
+import time
 from decimal import Decimal
 
 import pytest
@@ -10,7 +11,7 @@ from racksdock_subnet.verifier.config import TrustConfig
 from racksdock_platform.marketplace.app import create_app
 from racksdock_platform.marketplace.config import Settings
 from racksdock_platform.marketplace.models import Deposit, Setting
-from racksdock_platform.marketplace.services.payments import nowpayments
+from racksdock_platform.marketplace.services.payments import nowpayments, stripe
 from racksdock_platform.marketplace.services.payments.rates import Rates
 from racksdock_platform.marketplace.services.payments.tao import MemoryTao, TaoWatcher, Transfer
 
@@ -347,3 +348,167 @@ def test_a_crypto_checkout_can_be_cancelled_but_a_payment_that_still_arrives_is_
     fake.payments["900"] = {**base, "payment_status": "finished", "actually_paid": 0.01}
     assert ipn(client, {**base, "payment_status": "finished"}).json()["status"] == "credited"  # the coins came anyway: credited
     assert client.get("/v1/account", headers=h).json()["credits_cents"] == 2000
+
+
+# ---- Stripe -------------------------------------------------------------------------------------------------------------------
+class FakeStripe:
+    """Stands in for Stripe's API: records each checkout form, serves the Checkout Session the test sets."""
+
+    def __init__(self):
+        self.forms, self.keys, self.pages, self.closed = [], [], {}, []
+
+    def __call__(self, method, path, form=None, idempotency_key=None):
+        if method == "POST" and path == "/v1/checkout/sessions":
+            self.forms.append(form)
+            self.keys.append(idempotency_key)
+            sid = f"cs_test_{len(self.forms)}"
+            self.pages[sid] = {"id": sid, "object": "checkout.session", "url": f"https://checkout.stripe.com/c/pay/{sid}", "status": "open", "payment_status": "unpaid",
+                               "currency": "usd", "amount_subtotal": int(form["line_items[0][price_data][unit_amount]"]), "client_reference_id": form["client_reference_id"]}
+            return self.pages[sid]
+        if method == "POST" and path.endswith("/expire"):
+            sid = path.split("/")[-2]
+            if self.pages[sid]["payment_status"] == "paid":
+                raise RuntimeError("Stripe answered 400: only open sessions can be expired")
+            self.closed.append(sid)
+            self.pages[sid]["status"] = "expired"
+            return self.pages[sid]
+        if method == "GET" and path.startswith("/v1/checkout/sessions/"):
+            return self.pages[path.split("/")[-1]]
+        raise AssertionError((method, path))
+
+
+def cards(pay_app, key="sk_live_k"):
+    fake = FakeStripe()
+    pay_app.state.payments.cards = stripe.Stripe(key, "whsec_s", request=fake)
+    return fake
+
+
+def hook(client, kind, page_id, secret="whsec_s", t=None, claims=None):
+    """A webhook event as Stripe posts it; `claims` are extra fields of the object in the body (the platform must not trust them)."""
+    raw = json.dumps({"id": "evt_1", "object": "event", "type": kind, "data": {"object": {"id": page_id, "object": "checkout.session", **(claims or {})}}}).encode()
+    return client.post("/v1/billing/webhooks/stripe", content=raw, headers={"Content-Type": "application/json", stripe.SIG_HEADER: stripe.sign(secret, raw, int(t or time.time()))})
+
+
+def test_card_checkout_and_webhook(client, pay_app):
+    h, _ = signup(client)
+    # without the Stripe keys there is no card method and no webhook
+    assert client.get("/v1/billing/methods").json()["card"] == {"enabled": False, "provider": "Stripe"}
+    assert client.post("/v1/billing/deposits", json={"method": "card", "cents": 10000}, headers=h).status_code == 403
+    assert hook(client, "checkout.session.completed", "cs_test_1").status_code == 404
+    fake = cards(pay_app)
+    assert client.get("/v1/billing/methods").json()["card"] == {"enabled": True, "provider": "Stripe"}
+    r = client.post("/v1/billing/deposits", json={"method": "card", "cents": 10000}, headers=h)
+    assert r.status_code == 201, r.text
+    d = r.json()
+    assert d["method"] == "card" and d["status"] == "pending" and d["external_ref"] == "cs_test_1" and d["checkout_url"] == "https://checkout.stripe.com/c/pay/cs_test_1"
+    form = fake.forms[0]
+    assert form["mode"] == "payment" and form["line_items[0][price_data][unit_amount]"] == "10000" and form["line_items[0][price_data][currency]"] == "usd"
+    assert form["client_reference_id"] == d["id"] and form["metadata[deposit_id]"] == d["id"] and fake.keys[0] == d["id"]
+    assert form["success_url"] == f"http://test/billing?deposit={d['id']}" and form["cancel_url"] == "http://test/billing" and form["adaptive_pricing[enabled]"] == "false"
+    assert 0 < int(form["expires_at"]) - time.time() <= stripe.CHECKOUT_TTL_S
+    assert "@" not in json.dumps(form)  # the customer's address is not sent along
+    # a webhook needs Stripe's signature, fresh
+    assert hook(client, "checkout.session.completed", "cs_test_1", secret="whsec_other").status_code == 400
+    assert hook(client, "checkout.session.completed", "cs_test_1", t=time.time() - 3600).status_code == 400
+    assert client.post("/v1/billing/webhooks/stripe", content=b"{}", headers={"Content-Type": "application/json"}).status_code == 400
+    # events it does not act on are acknowledged, so Stripe does not send them again
+    r = hook(client, "payment_intent.succeeded", "pi_1")
+    assert r.status_code == 200 and r.json() == {"ok": True, "ignored": "payment_intent.succeeded"}
+    # what the body says is not believed: the checkout is read from the API, and that one is not paid
+    assert hook(client, "checkout.session.completed", "cs_test_1", claims={"payment_status": "paid", "amount_subtotal": 10000}).json()["status"] == "pending"
+    assert client.get("/v1/account", headers=h).json()["credits_cents"] == 0
+    # a payment method that confirms later: completed but not paid yet, then paid
+    fake.pages["cs_test_1"].update(status="complete")
+    assert hook(client, "checkout.session.completed", "cs_test_1").json()["status"] == "confirming"
+    fake.pages["cs_test_1"].update(payment_status="paid")
+    assert hook(client, "checkout.session.async_payment_succeeded", "cs_test_1").json()["status"] == "credited"
+    assert hook(client, "checkout.session.completed", "cs_test_1").json()["status"] == "credited"  # sent again: no double credit
+    got = client.get(f"/v1/billing/deposits/{d['id']}", headers=h).json()
+    assert got["cents"] == 10000 and got["asset"] == "USD" and got["amount"] == "100.00" and got["credited_at"]
+    assert client.get("/v1/account", headers=h).json()["credits_cents"] == 10000
+    ev = client.get("/v1/billing/usage", headers=h).json()["events"]
+    assert [e["cents"] for e in ev] == [10000] and ev[0]["note"] == "$100.00 by card via Stripe"
+    # a checkout that closes unpaid, and one whose payment fails, never credit
+    d2 = client.post("/v1/billing/deposits", json={"method": "card", "cents": 2000}, headers=h).json()
+    fake.pages["cs_test_2"].update(status="expired")
+    assert hook(client, "checkout.session.expired", "cs_test_2").json()["status"] == "expired"
+    d3 = client.post("/v1/billing/deposits", json={"method": "card", "cents": 2000}, headers=h).json()
+    fake.pages["cs_test_3"].update(status="complete")
+    assert hook(client, "checkout.session.async_payment_failed", "cs_test_3").json()["status"] == "failed"
+    # the Stripe account may sell other things: a paid checkout that is not this deposit's own page credits nothing
+    fake.pages["cs_test_shop"] = {"id": "cs_test_shop", "status": "complete", "payment_status": "paid", "currency": "usd", "amount_subtotal": 999900, "client_reference_id": None}
+    assert hook(client, "checkout.session.completed", "cs_test_shop").json() == {"ok": True, "ignored": "not a checkout of this platform"}
+    fake.pages["cs_test_twin"] = {**fake.pages["cs_test_shop"], "id": "cs_test_twin", "client_reference_id": d3["id"]}
+    assert hook(client, "checkout.session.completed", "cs_test_twin").json()["ignored"] == "not a checkout of this platform"
+    assert client.get("/v1/account", headers=h).json()["credits_cents"] == 10000
+    by_id = {x["id"]: x["status"] for x in client.get("/v1/billing/deposits", headers=h).json()["deposits"]}
+    assert by_id == {d["id"]: "credited", d2["id"]: "expired", d3["id"]: "failed"}
+    # Stripe unreachable: the webhook asks to be sent again, and a new checkout is a clean error that leaves no row
+    pay_app.state.payments.cards._request = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("Stripe answered 503: down"))
+    assert hook(client, "checkout.session.completed", "cs_test_1").status_code == 502
+    assert client.post("/v1/billing/deposits", json={"method": "card", "cents": 2000}, headers=h).status_code == 502
+    assert len(client.get("/v1/billing/deposits", headers=h).json()["deposits"]) == 3
+
+
+def test_a_card_checkout_can_be_cancelled_and_its_page_is_closed(client, pay_app):
+    fake = cards(pay_app)
+    h, _ = signup(client)
+    d = client.post("/v1/billing/deposits", json={"method": "card", "cents": 2000}, headers=h).json()
+    r = client.post(f"/v1/billing/deposits/{d['id']}/cancel", headers=h)
+    assert r.status_code == 200 and r.json()["status"] == "cancelled" and fake.closed == ["cs_test_1"]
+    assert hook(client, "checkout.session.expired", "cs_test_1").json()["status"] == "cancelled"  # Stripe's own notice of the closing changes nothing
+    # paid in the same moment as the cancel: Stripe refuses to close the page, and the money is credited
+    d2 = client.post("/v1/billing/deposits", json={"method": "card", "cents": 3000}, headers=h).json()
+    fake.pages["cs_test_2"].update(status="complete", payment_status="paid")
+    assert client.post(f"/v1/billing/deposits/{d2['id']}/cancel", headers=h).json()["status"] == "cancelled" and fake.closed == ["cs_test_1"]
+    assert hook(client, "checkout.session.completed", "cs_test_2").json()["status"] == "credited"
+    assert client.get("/v1/account", headers=h).json()["credits_cents"] == 3000
+
+
+def test_a_stripe_test_key_is_open_to_the_named_test_accounts_only(client, pay_app):
+    """Test cards cost nothing: with a test key nobody gets credits for one except the accounts the operator named."""
+    fake = cards(pay_app, key="sk_test_k")
+    h, _ = signup(client)
+    h2, _ = signup(client, "Tester@Example.com")
+    assert client.get("/v1/billing/methods").json()["card"]["enabled"] is False
+    assert client.get("/v1/billing/methods", headers=h2).json()["card"]["enabled"] is False
+    r = client.post("/v1/billing/deposits", json={"method": "card", "cents": 2000}, headers=h2)
+    assert r.status_code == 403 and "not open to this account" in r.json()["detail"] and fake.forms == []
+    pay_app.state.settings.stripe_test_emails = ["tester@example.com"]
+    assert client.get("/v1/billing/methods", headers=h2).json()["card"]["enabled"] is True
+    assert client.get("/v1/billing/methods", headers=h).json()["card"]["enabled"] is False and client.get("/v1/billing/methods").json()["card"]["enabled"] is False
+    assert client.post("/v1/billing/deposits", json={"method": "card", "cents": 2000}, headers=h).status_code == 403
+    assert client.post("/v1/billing/deposits", json={"method": "card", "cents": 2000}, headers=h2).status_code == 201
+    st = client.get("/v1/admin/payments", headers={"X-Admin-Token": "adm"}).json()
+    assert st["card_test_mode"] is True and st["card_test_accounts"] == 1
+    cards(pay_app, key="rk_live_k")  # a live key (a restricted one here): every account
+    assert client.get("/v1/billing/methods").json()["card"]["enabled"] is True
+    assert client.get("/v1/admin/payments", headers={"X-Admin-Token": "adm"}).json()["card_test_mode"] is False
+
+
+def test_stripe_signature_and_outcomes(monkeypatch):
+    s = stripe.Stripe("sk_test_k", "whsec_s")
+    raw, now = b'{"id":"evt_1"}', 1_800_000_000
+    good = stripe.sign("whsec_s", raw, now)
+    assert s.verify(raw, good, now) and s.verify(raw, good, now + stripe.TOLERANCE_S) and not s.verify(raw, good, now + stripe.TOLERANCE_S + 1)
+    assert not s.verify(raw + b" ", good, now) and not s.verify(raw, stripe.sign("whsec_other", raw, now), now)
+    assert not s.verify(raw, None, now) and not s.verify(raw, "v1=abc", now) and not s.verify(raw, "t=abc,v1=abc", now) and not s.verify(raw, "nonsense", now)
+    rolled = f"t={now},v1={'0' * 64},{good.split(',')[1]},v0=ignored"  # while a secret is rolled Stripe signs with both
+    assert s.verify(raw, rolled, now)
+    assert not stripe.Stripe("sk_test_k", "").verify(raw, good, now) and not stripe.Stripe("sk_test_k", "").enabled and not stripe.Stripe("", "whsec_s").enabled
+    assert s.test_mode and stripe.Stripe("rk_test_k", "w").test_mode and not stripe.Stripe("sk_live_k", "w").test_mode and not stripe.Stripe("rk_live_k", "w").test_mode
+    for bad in ("", "../../v1/balance", "cs_test_1/expire", "pi_123"):
+        with pytest.raises(ValueError):
+            s.session(bad)
+    out = stripe.Stripe.outcome
+    paid = {"status": "complete", "payment_status": "paid", "currency": "usd", "amount_subtotal": 4800}
+    assert out(paid) == ("credited", 4800, "$48.00 by card via Stripe")
+    assert out({**paid, "currency": "brl"})[:2] == ("confirming", 0) and "BRL" in out({**paid, "currency": "brl"})[2]
+    assert out({"status": "open", "payment_status": "unpaid"})[0] == "pending" and out({"status": "expired", "payment_status": "unpaid"})[0] == "expired"
+    assert out({"status": "complete", "payment_status": "unpaid"})[0] == "confirming"
+    assert out({"status": "complete", "payment_status": "unpaid"}, "checkout.session.async_payment_failed")[0] == "failed"
+    assert out({"status": "complete", "payment_status": "no_payment_required", "currency": "usd", "amount_subtotal": 4800})[1] == 0  # nothing was paid: nothing is credited
+    monkeypatch.setenv("RACKSDOCK_STRIPE_TEST_EMAILS", " Tester@Example.com , second@example.com,")
+    monkeypatch.setenv("RACKSDOCK_STRIPE_API_KEY", " sk_test_k\n")
+    st = Settings.from_env()
+    assert st.stripe_test_emails == ["tester@example.com", "second@example.com"] and st.stripe_api_key == "sk_test_k" and st.stripe_webhook_secret == ""

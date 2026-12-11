@@ -268,20 +268,20 @@ class Setting(Base):
 
 
 class Deposit(Base):
-    """One payment that becomes credits: a TAO transfer, a processor checkout or testnet credits (services/payments)."""
+    """One payment that becomes credits: a TAO transfer, a card or crypto checkout, or testnet credits (services/payments)."""
 
     __tablename__ = "deposits"
     __table_args__ = (Index("ix_deposits_ref", "method", "external_ref", unique=True),)
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("dep"))
     user_id: Mapped[str | None] = mapped_column(String, ForeignKey("users.id"), nullable=True, index=True)  # None: a transfer from a wallet nobody linked yet
-    method: Mapped[str] = mapped_column(String)  # tao | crypto | free
+    method: Mapped[str] = mapped_column(String)  # tao | card | crypto | free
     status: Mapped[str] = mapped_column(String, default="pending")  # pending | confirming | credited | underpaid | expired | cancelled | failed | unmatched
     cents_requested: Mapped[int] = mapped_column(Integer, default=0)
     cents: Mapped[int] = mapped_column(Integer, default=0)  # what was credited
     asset: Mapped[str] = mapped_column(String, default="")  # TAO, or the coin the processor reports
     amount: Mapped[str] = mapped_column(String, default="")  # native amount as a decimal string (TAO: whole tao, 9 decimals)
     rate: Mapped[str] = mapped_column(String, default="")  # USD per unit of `asset` used for the credit
-    external_ref: Mapped[str | None] = mapped_column(String, nullable=True)  # TAO: "<network>:<block>:<event index>"; processor: its payment id
+    external_ref: Mapped[str | None] = mapped_column(String, nullable=True)  # TAO: "<network>:<block>:<event index>"; card: the Checkout Session id; crypto: the processor's payment id
     from_address: Mapped[str] = mapped_column(String, default="")
     checkout_url: Mapped[str] = mapped_column(String, default="")
     note: Mapped[str] = mapped_column(String, default="")

@@ -1,17 +1,19 @@
-"""Billing: usage, deposits (TAO, other coins through NOWPayments, free credits off mainnet) and linked wallets."""
+"""Billing: usage, deposits (TAO, cards through Stripe, other coins through NOWPayments, free credits off mainnet) and linked wallets."""
 from __future__ import annotations
 
 import json
 from decimal import ROUND_UP, Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlalchemy import select
 
 from ..models import BillingEvent, Deposit, LinkedWallet, User, now_iso
-from ..services.auth import require_user
-from ..services.payments import Payments, ledger, wallets
+from ..services.auth import optional_user, require_user
+from ..services.payments import Payments, ledger, stripe, wallets
 from ..services.payments.nowpayments import SIG_HEADER, NowPayments
+from ..services.payments.stripe import Stripe
 from .deps import db
 
 router = APIRouter(prefix="/v1/billing", tags=["billing"])
@@ -22,8 +24,8 @@ def payments(request: Request) -> Payments:
 
 
 @router.get("/methods")
-def methods(pay: Payments = Depends(payments)):
-    return pay.methods()
+def methods(pay: Payments = Depends(payments), user: User | None = Depends(optional_user)):
+    return pay.methods(user)
 
 
 @router.get("/usage")
@@ -35,7 +37,7 @@ def usage(user: User = Depends(require_user), _db=Depends(db), limit: int = 500)
 
 # ---- deposits -----------------------------------------------------------------------------------------------------------
 class NewDeposit(BaseModel):
-    method: str  # tao | crypto | free
+    method: str  # tao | card | crypto | free
     cents: int
 
 
@@ -61,9 +63,9 @@ def purchase(body: Purchase, user: User = Depends(require_user), _db=Depends(db)
 
 @router.post("/deposits", status_code=201)
 def create_deposit(body: NewDeposit, request: Request, user: User = Depends(require_user), _db=Depends(db), pay: Payments = Depends(payments)):
-    """Start a deposit. tao: the amount to send and where; crypto: a checkout URL; free: credited at once."""
-    if body.method not in ("tao", "crypto", "free"):
-        raise HTTPException(400, "method must be tao, crypto or free")
+    """Start a deposit. tao: the amount to send and where; card and crypto: a checkout URL; free: credited at once."""
+    if body.method not in ("tao", "card", "crypto", "free"):
+        raise HTTPException(400, "method must be tao, card, crypto or free")
     if body.cents < pay.settings.min_deposit_cents and body.method != "free":
         raise HTTPException(400, f"the minimum deposit is ${pay.settings.min_deposit_cents / 100:.2f}")
     if body.cents <= 0:
@@ -83,13 +85,28 @@ def create_deposit(body: NewDeposit, request: Request, user: User = Depends(requ
             s.add(dep)
             s.flush()
             return {**dep.as_dict(), "address": pay.settings.tao_treasury, "network": pay.settings.payment_network}
+        st = pay.settings
+        console = (st.ui_url or st.base_url).rstrip("/")  # the customer comes back to the console's billing page
+        if body.method == "card":
+            if not pay.cards.enabled:
+                raise HTTPException(403, "card payments are not enabled")
+            if not pay.cards_open_to(user):
+                raise HTTPException(403, "card payments are being tested and are not open to this account yet")
+            dep = Deposit(user_id=user.id, method="card", cents_requested=body.cents, note="checkout opened")
+            s.add(dep)
+            s.flush()
+            try:
+                page = pay.cards.create_session(dep.id, body.cents, f"RacksDock credits ${body.cents / 100:.2f}", f"{console}/billing?deposit={dep.id}", f"{console}/billing")
+            except Exception as e:
+                s.delete(dep)
+                raise HTTPException(502, f"the payment processor did not accept the checkout: {e}")
+            dep.checkout_url, dep.external_ref = str(page.get("url") or ""), str(page.get("id") or "") or None
+            return dep.as_dict()
         if not pay.processor.enabled:
-            raise HTTPException(403, "card and crypto checkout are not enabled")
+            raise HTTPException(403, "crypto checkout is not enabled")
         dep = Deposit(user_id=user.id, method="crypto", cents_requested=body.cents, note="checkout opened")
         s.add(dep)
         s.flush()
-        st = pay.settings
-        console = (st.ui_url or st.base_url).rstrip("/")  # the customer comes back to the console's billing page
         ipn = st.nowpayments_ipn_url or st.base_url.rstrip("/") + "/v1/billing/webhooks/nowpayments"
         try:
             inv = pay.processor.create_invoice(dep.id, body.cents, f"RacksDock credits ${body.cents / 100:.2f} ({user.email})",
@@ -118,15 +135,21 @@ def get_deposit(deposit_id: str, user: User = Depends(require_user), _db=Depends
 
 
 @router.post("/deposits/{deposit_id}/cancel")
-def cancel_deposit(deposit_id: str, user: User = Depends(require_user), _db=Depends(db)):
-    """Drop a deposit the user is not going to complete: a TAO intent (a transfer that still arrives credits as a new deposit)
-    or a crypto checkout still in progress (a payment that still completes at the processor is credited all the same)."""
+def cancel_deposit(deposit_id: str, user: User = Depends(require_user), _db=Depends(db), pay: Payments = Depends(payments)):
+    """Drop a deposit the user is not going to complete: a TAO intent (a transfer that still arrives credits as a new deposit),
+    a card checkout (its page is closed at Stripe) or a crypto checkout still in progress. A payment that still completes at
+    the processor is credited all the same."""
     with _db.session() as s:
         d = s.get(Deposit, deposit_id)
         if d is None or d.user_id != user.id:
             raise HTTPException(404, "deposit not found")
         if d.status not in ("pending", "confirming"):
             raise HTTPException(409, f"deposit is {d.status}")
+        if d.method == "card" and d.external_ref:
+            try:
+                pay.cards.expire(d.external_ref)
+            except Exception:
+                pass  # paid in the meantime, or closed already: the webhook settles it
         d.status, d.updated_at = ("expired" if d.method == "tao" else "cancelled"), now_iso()
         d.note = "cancelled by you" + ("; a payment that still completes at the processor is credited" if d.method == "crypto" else "")
         return d.as_dict()
@@ -222,4 +245,45 @@ async def nowpayments_webhook(request: Request, _db=Depends(db), pay: Payments =
         if str(record.get("order_id") or "") != dep.id:
             raise HTTPException(400, "payment does not belong to this order")
         apply_payment(s, dep, record, payment_id)
+        return {"ok": True, "status": dep.status}
+
+
+def apply_checkout(s, dep: Deposit, page: dict, event: str = "") -> None:
+    """Move a card deposit to the state Stripe reports for its Checkout Session; credits are added once."""
+    status, cents, note = Stripe.outcome(page, event)
+    dep.updated_at = now_iso()
+    if status == "credited":
+        cents = min(cents, dep.cents_requested)  # the checkout was opened for this amount
+        dep.asset, dep.amount = "USD", f"{cents / 100:.2f}"
+        ledger.credit(s, dep, cents - dep.cents, note)  # money arrived: credited even after a cancel
+    elif dep.cents == 0 and dep.status != "cancelled":  # never downgrade a credited deposit; a cancelled one stays cancelled until paid
+        dep.status, dep.note = status, note
+
+
+@router.post("/webhooks/stripe", include_in_schema=False)
+async def stripe_webhook(request: Request, _db=Depends(db), pay: Payments = Depends(payments)):
+    if not pay.cards.enabled:
+        raise HTTPException(404)
+    raw = await request.body()
+    if not pay.cards.verify(raw, request.headers.get(stripe.SIG_HEADER)):
+        raise HTTPException(400, "bad signature")
+    try:
+        event = json.loads(raw)
+        assert isinstance(event, dict)
+    except (ValueError, AssertionError):
+        raise HTTPException(400, "body must be a JSON object")
+    kind = str(event.get("type") or "")
+    obj = (event.get("data") or {}).get("object") if isinstance(event.get("data"), dict) else None
+    page_id = str(obj.get("id") or "") if isinstance(obj, dict) else ""
+    if kind not in stripe.EVENTS or not stripe.SESSION_ID.match(page_id):
+        return {"ok": True, "ignored": kind}  # Stripe retries anything but a 2xx: an event we do not act on is acknowledged
+    try:
+        page = await run_in_threadpool(pay.cards.session, page_id)  # the API is the source of truth, not the webhook body
+    except Exception as e:
+        raise HTTPException(502, f"could not confirm the checkout with Stripe: {e}")
+    with _db.session() as s:
+        dep = s.get(Deposit, str(page.get("client_reference_id") or ""))
+        if dep is None or dep.method != "card" or dep.external_ref != page.get("id"):
+            return {"ok": True, "ignored": "not a checkout of this platform"}  # the Stripe account may sell other things too
+        apply_checkout(s, dep, page, kind)
         return {"ok": True, "status": dep.status}
